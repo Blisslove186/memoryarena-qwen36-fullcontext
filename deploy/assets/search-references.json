@@ -1,0 +1,28 @@
+{
+  "name": "search-references",
+  "archive": "MemoryArena-WebSearch-references.zip",
+  "native": false,
+  "items": [
+    {
+      "member": "topics-qrels/qrel_evidence.txt",
+      "url": "https://raw.githubusercontent.com/texttron/BrowseComp-Plus/046949032b0328319cc9a02663a759ec601d9402/topics-qrels/qrel_evidence.txt",
+      "bytes": 76162,
+      "git_oid": "d99a06aeb30dcf0dd9c41003c2bca8d775e4519c",
+      "route": "proxy"
+    },
+    {
+      "member": "topics-qrels/qrel_golds.txt",
+      "url": "https://raw.githubusercontent.com/texttron/BrowseComp-Plus/046949032b0328319cc9a02663a759ec601d9402/topics-qrels/qrel_golds.txt",
+      "bytes": 36336,
+      "git_oid": "8129652990c139cfa153ce901b415e802f6fbdd7",
+      "route": "proxy"
+    },
+    {
+      "member": "browsecomp_all_jsons.jsonl",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/browsecomp_all_jsons.jsonl",
+      "bytes": 3618510,
+      "sha256": "6f6b1f6c40ae37196e23fe4053747568ed2031bffd3da3733748f99c6631b46f",
+      "route": "proxy"
+    }
+  ]
+}

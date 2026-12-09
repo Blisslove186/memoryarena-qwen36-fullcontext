@@ -1,0 +1,49 @@
+{
+  "name": "search-queries",
+  "archive": "MemoryArena-WebSearch-queries.zip",
+  "items": [
+    {
+      "member": "data/test-00000-of-00006.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus/resolve/144cff8e35b5eaef7e526346aa60774a9deb941f/data/test-00000-of-00006.parquet",
+      "bytes": 508023004,
+      "route": "proxy",
+      "sha256": "4ff9e93054eaee61b8d079a89b7ec4d02f16c9d05fa6e2fef7185b0786427a3a"
+    },
+    {
+      "member": "data/test-00001-of-00006.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus/resolve/144cff8e35b5eaef7e526346aa60774a9deb941f/data/test-00001-of-00006.parquet",
+      "bytes": 439458597,
+      "route": "proxy",
+      "sha256": "70cc3a6781693bb013c6855f231d15159222dddf826eb19947f6f85fcabccd4e"
+    },
+    {
+      "member": "data/test-00002-of-00006.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus/resolve/144cff8e35b5eaef7e526346aa60774a9deb941f/data/test-00002-of-00006.parquet",
+      "bytes": 447012029,
+      "route": "proxy",
+      "sha256": "f4fab28dcd293231da1b9da48680a19c7cdcb831df889d0691304de66016d194"
+    },
+    {
+      "member": "data/test-00003-of-00006.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus/resolve/144cff8e35b5eaef7e526346aa60774a9deb941f/data/test-00003-of-00006.parquet",
+      "bytes": 415470437,
+      "route": "proxy",
+      "sha256": "e738eb7a2e76feebe60632fc279a99773586d75ce5344e205c9c53fc3071c126"
+    },
+    {
+      "member": "data/test-00004-of-00006.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus/resolve/144cff8e35b5eaef7e526346aa60774a9deb941f/data/test-00004-of-00006.parquet",
+      "bytes": 473281326,
+      "route": "proxy",
+      "sha256": "25535ff3d41be25d8b213b903c478f34c18082af3cbfe0a4a3925989b84c87e4"
+    },
+    {
+      "member": "data/test-00005-of-00006.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus/resolve/144cff8e35b5eaef7e526346aa60774a9deb941f/data/test-00005-of-00006.parquet",
+      "bytes": 498182760,
+      "route": "proxy",
+      "sha256": "3a87031c5214322344b358db1d5f44d773b4d634ae43c60ce53ad582ccc47646"
+    }
+  ],
+  "native": false
+}

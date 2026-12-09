@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+source /study/deploy/runtime.sh
+actor=/study/envs/actor/bin/python
+prefix="/study/logs/${LAUNCH_ID:?}"
+"$actor" - <<'PY'
+import importlib.metadata as md,json,os,sys,torch
+from pathlib import Path
+assert sys.version_info[:2]==(3,12)
+assert md.version('vllm')=='0.20.0+cu129'
+assert torch.cuda.device_count()==int(os.environ['TP'])
+cfg=json.loads(Path('/model/generation_config.json').read_bytes())
+expect={'temperature':1.0,'top_p':0.95,'top_k':20}
+assert all(cfg.get(k)==v for k,v in expect.items()),cfg
+from vllm.config import ModelConfig
+from vllm.sampling_params import SamplingParams
+model=ModelConfig(model="/model",tokenizer="/model",dtype="bfloat16",max_model_len=131072,generation_config="auto")
+overrides=model.get_diff_sampling_param()
+defaults=SamplingParams()
+actual={k:overrides.get(k,getattr(defaults,k)) for k in expect}
+assert actual==expect,actual
+PY
+"$actor" -m vllm.entrypoints.cli.main serve /model --served-model-name Qwen/Qwen3.6-27B --host 127.0.0.1 --port "$MODEL_PORT" --dtype bfloat16 --tensor-parallel-size "$TP" --data-parallel-size 1 --gpu-memory-utilization 0.94 --max-model-len 131072 --reasoning-parser qwen3 --language-model-only --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser qwen3_coder --generation-config auto >"$prefix-vllm.log" 2>&1 &
+model_pid=$!
+"$MEMORYARENA_SHOP_SERVICE_PYTHON" -m full_context.shopping_server --port "$SHOP_PORT" >"$prefix-shopping.log" 2>&1 &
+shopping_pid=$!
+cleanup_services() { kill "$model_pid" "$shopping_pid" 2>/dev/null || true; wait "$model_pid" "$shopping_pid" 2>/dev/null || true; }
+trap cleanup_services EXIT
+trap 'exit 143' TERM INT
+"$bp" - "$model_pid" "$shopping_pid" "$prefix-vllm.log" <<'PY'
+import json,sys,time,os,urllib.request
+from pathlib import Path
+from importlib import metadata
+from urllib.request import urlopen
+log=Path(sys.argv[3])
+for attempt in range(600):
+    for pid in sys.argv[1:3]:os.kill(int(pid),0)
+    try:
+        base=os.environ['ACTOR_BASE_URL']
+        models=json.load(urlopen(base+'/models',timeout=4))
+        assert any(x['id']=='Qwen/Qwen3.6-27B' and x.get('max_model_len')==131072 for x in models['data'])
+        json.load(urlopen(os.environ['MEMORYARENA_SHOP_URL']+'/openapi.json',timeout=4))
+        break
+    except (OSError,AssertionError):time.sleep(4)
+else:raise RuntimeError('startup deadline reached')
+cfg=json.loads(Path('/model/generation_config.json').read_bytes())
+defaults={k:cfg[k] for k in ('temperature','top_p','top_k')}
+receipt={'model':'Qwen/Qwen3.6-27B','revision':'6a9e13bd6fc8f0983b9b99948120bc37f49c13e9','dtype':'bfloat16','vllm':'0.20.0+cu129','python':'3.12','tensor_parallel_size':int(os.environ['TP']),'model_window':131072,'max_output_tokens':65536,'reasoning_parser':'qwen3','tool_call_parser':'qwen3_coder','prefix_caching':True,'gpu_memory_utilization':0.94,'generation_config':'auto','model_defaults':defaults}
+receipt['shopping_service_python']=os.environ['MEMORYARENA_SHOP_SERVICE_PYTHON']
+receipt['shopping_worker_python']=os.environ['MEMORYARENA_SHOP_PYTHON']
+import hashlib
+receipt['cpu_readiness_sha256']=hashlib.sha256(Path('/study/protocol/cpu-ready.json').read_bytes()).hexdigest()
+p=Path(os.environ['MEMORYARENA_SERVICE_RECEIPT'])
+if p.exists() and json.loads(p.read_bytes())!=receipt:raise RuntimeError('immutable service settings mismatch')
+if not p.exists():p.write_text(json.dumps(receipt,indent=2)+'\n')
+PY
+cd /workspace/MAGE
+"$bp" -m full_context.runner sequence --manifest /study/protocol/manifest.json --output "$EXPERIMENT_OUTPUT" >"$prefix-eval.log" 2>&1

@@ -1,0 +1,63 @@
+{
+  "name": "travel",
+  "archive": "MemoryArena-Travel-database.zip",
+  "items": [
+    {
+      "member": "accommodations/clean_accommodations_2022.csv",
+      "url": "https://raw.githubusercontent.com/ZexueHe/MemoryArena/6cd9de14b71915e39ac742a20dc33785e14b6aab/env/env_systems/travel_planner_env/database/accommodations/clean_accommodations_2022.csv",
+      "bytes": 520458,
+      "git_oid": "1a3144dc7ec77e247f4eefd089f5104fc65caebe",
+      "route": "proxy"
+    },
+    {
+      "member": "attractions/attractions.csv",
+      "url": "https://raw.githubusercontent.com/ZexueHe/MemoryArena/6cd9de14b71915e39ac742a20dc33785e14b6aab/env/env_systems/travel_planner_env/database/attractions/attractions.csv",
+      "bytes": 817982,
+      "git_oid": "3a194729fc2f24253b9ce4806265706609cc5c17",
+      "route": "proxy"
+    },
+    {
+      "member": "background/citySet.txt",
+      "url": "https://raw.githubusercontent.com/ZexueHe/MemoryArena/6cd9de14b71915e39ac742a20dc33785e14b6aab/env/env_systems/travel_planner_env/database/background/citySet.txt",
+      "bytes": 3064,
+      "git_oid": "8a277185537880740a6385e6303804f10c73870a",
+      "route": "proxy"
+    },
+    {
+      "member": "background/citySet_with_states.txt",
+      "url": "https://raw.githubusercontent.com/ZexueHe/MemoryArena/6cd9de14b71915e39ac742a20dc33785e14b6aab/env/env_systems/travel_planner_env/database/background/citySet_with_states.txt",
+      "bytes": 5921,
+      "git_oid": "92f6c0a084ee5d7794199f978cd2bd22288694ea",
+      "route": "proxy"
+    },
+    {
+      "member": "background/stateSet.txt",
+      "url": "https://raw.githubusercontent.com/ZexueHe/MemoryArena/6cd9de14b71915e39ac742a20dc33785e14b6aab/env/env_systems/travel_planner_env/database/background/stateSet.txt",
+      "bytes": 642,
+      "git_oid": "80eaa208ef60cfcf073a78494faa18a008fe0222",
+      "route": "proxy"
+    },
+    {
+      "member": "googleDistanceMatrix/distance.csv",
+      "url": "https://raw.githubusercontent.com/ZexueHe/MemoryArena/6cd9de14b71915e39ac742a20dc33785e14b6aab/env/env_systems/travel_planner_env/database/googleDistanceMatrix/distance.csv",
+      "bytes": 795427,
+      "git_oid": "1cd21162c0fe7da42fae113dea2b4c9b0d994b95",
+      "route": "proxy"
+    },
+    {
+      "member": "restaurants/clean_restaurant_2022.csv",
+      "url": "https://raw.githubusercontent.com/ZexueHe/MemoryArena/6cd9de14b71915e39ac742a20dc33785e14b6aab/env/env_systems/travel_planner_env/database/restaurants/clean_restaurant_2022.csv",
+      "bytes": 683023,
+      "git_oid": "0fae68836f282b47bb57334d8efbc9ec9885dbcb",
+      "route": "proxy"
+    },
+    {
+      "member": "flights/clean_Flights_2022.csv",
+      "url": "https://drive.usercontent.google.com/download?id=1dNtxHFv7k0PeMHI0smZk8t-dBlWLA0Gz&export=download&confirm=t",
+      "bytes": 304807007,
+      "sha256": "8dafdb0e3f8b79ce599a1e612a772865295bc226b46e5fb278368f7255b11cee",
+      "route": "proxy"
+    }
+  ],
+  "native": false
+}

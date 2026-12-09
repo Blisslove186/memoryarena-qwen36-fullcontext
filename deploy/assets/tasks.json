@@ -1,0 +1,42 @@
+{
+  "name": "tasks",
+  "archive": "MemoryArena-five-domain-tasks.zip",
+  "items": [
+    {
+      "member": "bundled_shopping/data.jsonl",
+      "url": "https://huggingface.co/datasets/ZexueHe/memoryarena/resolve/da1a37c8b19280e18627ca01cf368195a5e1d92e/bundled_shopping/data.jsonl",
+      "bytes": 1601723,
+      "route": "proxy",
+      "git_oid": "5fc6b362fc68cc0724e8d3b5147f550408d2aba8"
+    },
+    {
+      "member": "formal_reasoning_math/data.jsonl",
+      "url": "https://huggingface.co/datasets/ZexueHe/memoryarena/resolve/da1a37c8b19280e18627ca01cf368195a5e1d92e/formal_reasoning_math/data.jsonl",
+      "bytes": 829228,
+      "route": "proxy",
+      "git_oid": "17c7889589c7820b4e51c953a26fc7f7b5690db8"
+    },
+    {
+      "member": "formal_reasoning_phys/data.jsonl",
+      "url": "https://huggingface.co/datasets/ZexueHe/memoryarena/resolve/da1a37c8b19280e18627ca01cf368195a5e1d92e/formal_reasoning_phys/data.jsonl",
+      "bytes": 87070,
+      "route": "proxy",
+      "git_oid": "d8bee38750da6699e136a11f33c69eaa673b964c"
+    },
+    {
+      "member": "group_travel_planner/data.jsonl",
+      "url": "https://huggingface.co/datasets/ZexueHe/memoryarena/resolve/da1a37c8b19280e18627ca01cf368195a5e1d92e/group_travel_planner/data.jsonl",
+      "bytes": 6165901,
+      "route": "proxy",
+      "git_oid": "e3953b64b9559f6343f0e55170238a6260e5e4ff"
+    },
+    {
+      "member": "progressive_search/data.jsonl",
+      "url": "https://huggingface.co/datasets/ZexueHe/memoryarena/resolve/da1a37c8b19280e18627ca01cf368195a5e1d92e/progressive_search/data.jsonl",
+      "bytes": 3618343,
+      "route": "proxy",
+      "git_oid": "625bba3fbc13273f2c181f1589ef957d64dc827f"
+    }
+  ],
+  "native": false
+}

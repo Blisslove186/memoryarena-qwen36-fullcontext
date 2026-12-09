@@ -1,0 +1,26 @@
+[
+  [
+    "https://files.pythonhosted.org/packages/91/8b/b15aef578b64ff8b72f68f682b6a8254ee6aa6d3d236b4282a4d32dbdf1a/nvidia_cudnn_cu12-9.17.1.4-py3-none-manylinux_2_27_x86_64.whl",
+    "b5083ced291edb2baf8eab09951c6bc58b79b2023c4ec885657a63acdf51d0bd"
+  ],
+  [
+    "https://files.pythonhosted.org/packages/56/79/12978b96bd44274fe38b5dde5cfb660b1d114f70a65ef962bcbbed99b549/nvidia_cusparselt_cu12-0.7.1-py3-none-manylinux2014_x86_64.whl",
+    "f1bb701d6b930d5a7cea44c19ceb973311500847f81b634d802b7b539dc55623"
+  ],
+  [
+    "https://files.pythonhosted.org/packages/4a/4e/44dbb46b3d1b0ec61afda8e84837870f2f9ace33c564317d59b70bc19d3e/nvidia_nccl_cu12-2.28.9-py3-none-manylinux_2_18_x86_64.whl",
+    "485776daa8447da5da39681af455aa3b2c2586ddcf4af8772495e7c532c7e5ab"
+  ],
+  [
+    "https://files.pythonhosted.org/packages/11/b7/5e3b1a8c67031b421a8bd29c2bc29b900a550bb3392e8bda18bb15b5e476/flashinfer_cubin-0.6.8.post1-py3-none-any.whl",
+    "43636d4cd39e694a83d76a89f87fefcdf4cecb4c4f7dd22dac25ec368c1e901f"
+  ],
+  [
+    "https://files.pythonhosted.org/packages/ab/a8/cdf8b3e4c98132f965f88c2313a4b493266832ad47fb52f23d14d4f86bb5/triton-3.6.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+    "74caf5e34b66d9f3a429af689c1c7128daba1d8208df60e81106b115c00d6fca"
+  ],
+  [
+    "https://files.pythonhosted.org/packages/47/f2/95224a22c23485b7f75772c6b6f39573cdea94a8ec6e02bdf8dab6eb0e7f/pyserini-0.17.0-py3-none-any.whl",
+    "95d8edc9720b9c2d237156b11d8596f1ff72044b1db465a7b9ee0d63f865b486"
+  ]
+]

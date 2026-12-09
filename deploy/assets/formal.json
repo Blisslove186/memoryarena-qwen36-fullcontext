@@ -1,0 +1,14 @@
+{
+  "name": "formal",
+  "archive": "MemoryArena-FormalReasoning-tokenizer.zip",
+  "items": [
+    {
+      "member": "o200k_base.tiktoken",
+      "url": "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+      "bytes": 3613922,
+      "sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+      "route": "direct"
+    }
+  ],
+  "native": false
+}

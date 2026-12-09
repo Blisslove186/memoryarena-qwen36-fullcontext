@@ -1,0 +1,56 @@
+{
+  "name": "search-corpus",
+  "archive": "MemoryArena-WebSearch-corpus.zip",
+  "items": [
+    {
+      "member": "data/train-00000-of-00007.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus-corpus/resolve/b27b02bc3e45511b8b82a13e6f90ce761df726f6/data/train-00000-of-00007.parquet",
+      "bytes": 218510750,
+      "route": "proxy",
+      "sha256": "7c07f9e23b1ca548110fd831714cadc67d44db5223bace6e45fcaa795d3153d0"
+    },
+    {
+      "member": "data/train-00001-of-00007.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus-corpus/resolve/b27b02bc3e45511b8b82a13e6f90ce761df726f6/data/train-00001-of-00007.parquet",
+      "bytes": 271758203,
+      "route": "proxy",
+      "sha256": "e92d8202e0f656a85b262153dbcd22ecf80ea2d0c96d9884f9c8e25480b869ab"
+    },
+    {
+      "member": "data/train-00002-of-00007.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus-corpus/resolve/b27b02bc3e45511b8b82a13e6f90ce761df726f6/data/train-00002-of-00007.parquet",
+      "bytes": 257605847,
+      "route": "proxy",
+      "sha256": "0e4113a4503342527258d8f2c49877747435f3e65bfe1f7306b4f488c8d225fe"
+    },
+    {
+      "member": "data/train-00003-of-00007.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus-corpus/resolve/b27b02bc3e45511b8b82a13e6f90ce761df726f6/data/train-00003-of-00007.parquet",
+      "bytes": 239125125,
+      "route": "proxy",
+      "sha256": "0ceea5e703332a2e3ce700f641273400d84583fad84b659d3248ed06d3a9fef3"
+    },
+    {
+      "member": "data/train-00004-of-00007.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus-corpus/resolve/b27b02bc3e45511b8b82a13e6f90ce761df726f6/data/train-00004-of-00007.parquet",
+      "bytes": 259072824,
+      "route": "proxy",
+      "sha256": "15b62914ddc3de6946893c770f07d5d84d29646e833ca1447955668f2b57940c"
+    },
+    {
+      "member": "data/train-00005-of-00007.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus-corpus/resolve/b27b02bc3e45511b8b82a13e6f90ce761df726f6/data/train-00005-of-00007.parquet",
+      "bytes": 257706279,
+      "route": "proxy",
+      "sha256": "a9a75708ad37c522e93a774e5a968a3129e12b0559971c8f950a5628e0201df0"
+    },
+    {
+      "member": "data/train-00006-of-00007.parquet",
+      "url": "https://huggingface.co/datasets/Tevatron/browsecomp-plus-corpus/resolve/b27b02bc3e45511b8b82a13e6f90ce761df726f6/data/train-00006-of-00007.parquet",
+      "bytes": 257801458,
+      "route": "proxy",
+      "sha256": "290062b60c1a6ebba7d5469a37a431f0a2596e68788295284b1b2d35db07b62c"
+    }
+  ],
+  "native": false
+}

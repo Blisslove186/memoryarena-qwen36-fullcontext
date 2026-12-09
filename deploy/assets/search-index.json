@@ -1,0 +1,63 @@
+{
+  "name": "search-index",
+  "archive": "MemoryArena-WebSearch-index.zip",
+  "items": [
+    {
+      "member": "shard0.index",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/shard0.index",
+      "bytes": 153901101,
+      "route": "proxy",
+      "sha256": "57c7b94af14d6d84445da99d207f52dd044f275c6d6142353c88b19e0d938956"
+    },
+    {
+      "member": "shard0_id_map.json",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/shard0_id_map.json",
+      "bytes": 322889,
+      "route": "proxy",
+      "git_oid": "78754a2233d03d496fff8996517594127e58d5a3"
+    },
+    {
+      "member": "shard1.index",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/shard1.index",
+      "bytes": 153901101,
+      "route": "proxy",
+      "sha256": "d253728c07e641e0d9ec1dbf992a519db2c1cf4808cbf8167bf3bdc40df5c41f"
+    },
+    {
+      "member": "shard1_id_map.json",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/shard1_id_map.json",
+      "bytes": 322958,
+      "route": "proxy",
+      "git_oid": "a06cf06c48b7ef654a43afc08ed51fcbed7f875e"
+    },
+    {
+      "member": "shard2.index",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/shard2.index",
+      "bytes": 153901101,
+      "route": "proxy",
+      "sha256": "22726188a49f92bbcddf14bee9d00b3bb69d11eb01e5995b52c9c79a8d111ca9"
+    },
+    {
+      "member": "shard2_id_map.json",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/shard2_id_map.json",
+      "bytes": 322866,
+      "route": "proxy",
+      "git_oid": "206b1a49a8decfa7a1b7c044450648ee81d1b3c8"
+    },
+    {
+      "member": "shard3.index",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/shard3.index",
+      "bytes": 153894957,
+      "route": "proxy",
+      "sha256": "652eb57c1c0ab498d7b53253ebdd21591be394e5d546650ca6027774ddc4845c"
+    },
+    {
+      "member": "shard3_id_map.json",
+      "url": "https://huggingface.co/datasets/joanna690/websearch-embeddings/resolve/40b2422e641b46b903312c2e5b0c4ef9380f5352/shard3_id_map.json",
+      "bytes": 322975,
+      "route": "proxy",
+      "git_oid": "32d0759968d832a8824aa53b6e13b1c481005d27"
+    }
+  ],
+  "native": false
+}
