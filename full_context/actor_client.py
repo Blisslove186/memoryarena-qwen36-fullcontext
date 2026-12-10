@@ -4,6 +4,7 @@ import copy
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 from .manifest import MODEL
@@ -18,9 +19,17 @@ class ProtocolError(RuntimeError):
     pass
 
 
+class RequestWindowRejected(ProtocolError):
+    """The vLLM server rejected the submitted prompt and completion allowance."""
+
+
 def assert_react_prompt(prompt, history, current_trace):
     _, execution, body = prompt.partition("\n[Execution]\nTask:")
-    if not execution or not body.startswith(history) or not body.endswith(current_trace + "Action:"):
+    if (
+        not execution
+        or not body.startswith(history)
+        or not body.endswith(current_trace + "Action:")
+    ):
         raise ProtocolError("MAGE ReAct prompt lost part of the visible history")
 
 
@@ -61,6 +70,12 @@ class Context:
         self.last_finish_reason = None
         self.last_judge_unavailable = False
         self.totals = {"actor": 0, "judge": 0}
+        self.actor_usage = {
+            "num_calls": 0,
+            "total_prompt_tokens": 0,
+            "total_completion_tokens": 0,
+            "total_tokens": 0,
+        }
         self.base = os.getenv("ACTOR_BASE_URL", "http://127.0.0.1:8004/v1").rstrip("/")
         self.http = build_opener(ProxyHandler({}))
 
@@ -107,11 +122,12 @@ class Context:
             method="POST",
         )
         try:
-            with self.http.open(req, timeout=3600) as response:
+            with self.http.open(req, timeout=1200) as response:
                 return json.load(response)
         except HTTPError as error:
             with error:
                 detail = error.read().decode("utf-8", errors="replace")
+            error.response_body = detail
             self.event("local_request_error", url=url, status=error.code, detail=detail)
             raise
         except (OSError, json.JSONDecodeError) as error:
@@ -167,7 +183,10 @@ class Context:
             {"role": "user", "content": prompt},
         ]
         visible = self._completion(
-            messages, None, judge=False, thinking=thinking,
+            messages,
+            None,
+            judge=False,
+            thinking=thinking,
             mage_history={"previous": history, "current_action_chain": current_trace},
         )
         return (visible.get("content") or "").strip()
@@ -178,8 +197,8 @@ class Context:
             msg = self._completion(messages, None, judge=True, subtask=subtask)
         except (OSError, json.JSONDecodeError, ProtocolError) as error:
             self.last_judge_unavailable = True
-            # The score adapters interpret an empty verdict as missing. Keep
-            # scoring the other subtasks in this chain against the same submissions.
+            # Formal-domain adapters pass transport failures to the upstream
+            # judge so its published fallback handles the original submission.
             self.event(
                 "judge_unavailable",
                 active_subtask=subtask,
@@ -192,88 +211,199 @@ class Context:
     def tool_completion(self, messages):
         return self._completion(messages, None, judge=False, nested=True)
 
-    def _completion(
-        self, messages, tools, judge, nested=False, subtask=None, mage_history=None,
-        thinking=True,
-    ):
+    def _tokenize(self, body):
         args = {
-            "model": MODEL,
-            "messages": messages,
-            "chat_template_kwargs": {
-                "enable_thinking": thinking,
-                "preserve_thinking": False,
-            },
+            key: body[key]
+            for key in ("model", "messages", "chat_template_kwargs", "tools")
+            if key in body
         }
-        if mage_history is not None:
-            del args["chat_template_kwargs"]["preserve_thinking"]
-        if tools:
-            args["tools"] = tools
-        kind = "judge" if judge else ("tool_model" if nested else "actor")
-        target = subtask if judge else self.active
         tok = self._post(self.base.removesuffix("/v1") + "/tokenize", args)
-        count = int(tok["count"])
-        if tok["max_model_len"] != 131072 or len(tok["tokens"]) != count:
+        if tok["max_model_len"] != 131072 or len(tok["tokens"]) != int(tok["count"]):
             raise ProtocolError("server tokenizer/window differs from frozen protocol")
-        budget = min(65536, 131072 - count)
-        if budget < 1:
-            self.event(
-                kind + "_overflow",
-                active_subtask=target,
-                input_tokens=count,
-                messages=messages,
-                tools=tools,
-            )
-            if judge:
-                raise ProtocolError("judge context exhausted; judgement unavailable")
-            raise WindowExhausted()
-        budget_field = (
-            "max_completion_tokens" if mage_history is not None else "max_tokens"
-        )
-        body = {**args, budget_field: budget, "return_token_ids": True}
-        if judge:
-            body.update(temperature=0, top_p=1, seed=2026)
+        return tok
+
+    def _request_event(self, kind, target, body, tok, history=None):
         evidence = {}
-        if mage_history is not None:
-            field = "mage_react_history" if "previous" in mage_history else "mage_webshop_history"
-            evidence[field] = mage_history
+        if history is not None:
+            field = (
+                "mage_react_history"
+                if "previous" in history
+                else "mage_webshop_history"
+            )
+            evidence[field] = history
         self.event(
             kind + "_request",
             active_subtask=target,
-            input_tokens=count,
+            input_tokens=tok["count"],
             payload=body,
             **evidence,
         )
-        answer = self._post(self.base + "/chat/completions", body)
+
+    def _send_checked(self, kind, target, body, tok):
+        try:
+            answer = self._post(self.base + "/chat/completions", body)
+        except HTTPError as error:
+            detail = getattr(error, "response_body", "")
+            allowance = body.get("max_completion_tokens", 0)
+            if (
+                error.code == 400
+                and tok["count"] + allowance > 131072
+                and "context length" in detail.lower()
+            ):
+                self.event(
+                    kind + "_window_rejected",
+                    active_subtask=target,
+                    input_tokens=tok["count"],
+                    requested_output=allowance,
+                    http_status=error.code,
+                    response_body=detail,
+                )
+                raise RequestWindowRejected(
+                    f"vLLM rejected {tok['count']} input + {allowance} requested output tokens for its 131072-token window"
+                ) from error
+            # Preserve the server message in the exception text, as the native
+            # SDK does. VLLMLLM.run uses that text for its retry decision.
+            if detail:
+                error.msg = f"{error.reason}: {detail}"
+            raise
         self.event(kind + "_response", active_subtask=target, response=answer)
-        if answer.get("usage", {}).get("prompt_tokens") != count or tok[
+        if answer.get("usage", {}).get("prompt_tokens") != tok["count"] or tok[
             "tokens"
         ] != answer.get("prompt_token_ids"):
             raise ProtocolError(
                 "actual generation prompt tokens disagree with server template preflight"
             )
-        self.totals["judge" if judge else "actor"] += int(
-            answer["usage"]["total_tokens"]
-        )
-        msg = answer["choices"][0]["message"]
-        visible = {
-            k: copy.deepcopy(msg[k])
-            for k in ("role", "content", "tool_calls")
-            if msg.get(k) is not None
-        }
-        if mage_history is not None:
-            if not (msg.get("reasoning_content") or msg.get("reasoning")):
-                from agentcore.llm.LLMBackend import VLLMLLM
+        return answer
 
-                _, visible["content"] = VLLMLLM._extract_think_block(
-                    (visible.get("content") or "").strip()
+    def _mage_completion(self, messages, *, kind, target, history, thinking):
+        from agentcore.llm.LLMBackend import BaseLLM, VLLMLLM
+        from agentcore.llm.LLMConfig import LLMConfig
+
+        # Every published MAGE call takes one user prompt and an optional
+        # system prompt. Let VLLMLLM.run construct its normal request.
+        roles = [message["role"] for message in messages]
+        if roles not in (["user"], ["system", "user"]):
+            raise ProtocolError(
+                "MAGE expects one user prompt and an optional system prompt"
+            )
+        system = messages[0]["content"] if len(messages) == 2 else None
+        config = {"llm_name": MODEL, "base_url": self.base, "enable_thinking": thinking}
+        if kind == "judge":
+            config.update(temperature=0, top_p=1, seed=2026)
+
+        body = tok = answer = None
+        attempts = 0
+
+        def create(**kwargs):
+            nonlocal body, tok, answer, attempts
+            # Flatten the SDK extra_body at the wire boundary. The only
+            # additional generation field asks vLLM to return prompt token IDs.
+            extra = kwargs.pop("extra_body", {})
+            payload = {**kwargs, **extra, "return_token_ids": True}
+            if body is None:
+                tok = self._tokenize(payload)
+                body = payload
+                self._request_event(kind, target, body, tok, history)
+            elif payload != body:
+                raise ProtocolError("MAGE changed the payload during a transport retry")
+            else:
+                self.event(
+                    kind + "_transport_retry",
+                    active_subtask=target,
+                    failed_attempt=attempts,
                 )
-        elif "<think>" in (msg.get("content") or "") or "</think>" in (
-            msg.get("content") or ""
-        ):
-            raise ProtocolError("unparsed thinking tags in visible output")
+            attempts += 1
+            answer = self._send_checked(kind, target, body, tok)
+            msg = {"content": None, **answer["choices"][0]["message"]}
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(**msg))],
+                usage=SimpleNamespace(**answer["usage"]),
+            )
+
+        class TracedVLLM(VLLMLLM):
+            def __init__(self):
+                # Inject our observed chat transport instead of allocating a
+                # second HTTP client. Inherit the whole upstream run method.
+                BaseLLM.__init__(self, LLMConfig(config))
+                self.client = SimpleNamespace(
+                    chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+                )
+
+        backend = TracedVLLM()
+        content = backend.run(messages[-1]["content"], system_prompt=system)
+        summary = backend.get_trace_summary()
+        return {"role": "assistant", "content": content}, body, tok, answer, summary
+
+    def _completion(
+        self,
+        messages,
+        tools,
+        judge,
+        nested=False,
+        subtask=None,
+        mage_history=None,
+        thinking=True,
+    ):
+        kind = "judge" if judge else ("tool_model" if nested else "actor")
+        target = subtask if judge else self.active
+        if mage_history is not None or judge:
+            visible, body, tok, answer, summary = self._mage_completion(
+                messages,
+                kind=kind,
+                target=target,
+                history=mage_history,
+                thinking=thinking,
+            )
+            count, budget = tok["count"], body["max_completion_tokens"]
+        else:
+            body = {
+                "model": MODEL,
+                "messages": messages,
+                "chat_template_kwargs": {
+                    "enable_thinking": thinking,
+                    "preserve_thinking": False,
+                },
+            }
+            if tools:
+                body["tools"] = tools
+            tok = self._tokenize(body)
+            count = tok["count"]
+            budget = min(65536, 131072 - count)
+            if budget < 1:
+                self.event(
+                    kind + "_overflow",
+                    active_subtask=target,
+                    input_tokens=count,
+                    messages=messages,
+                    tools=tools,
+                )
+                raise WindowExhausted()
+            body.update(max_tokens=budget, return_token_ids=True)
+            self._request_event(kind, target, body, tok)
+            answer = self._send_checked(kind, target, body, tok)
+            msg = answer["choices"][0]["message"]
+            visible = {
+                k: copy.deepcopy(msg[k])
+                for k in ("role", "content", "tool_calls")
+                if msg.get(k) is not None
+            }
+            if "<think>" in (msg.get("content") or "") or "</think>" in (
+                msg.get("content") or ""
+            ):
+                raise ProtocolError("unparsed thinking tags in visible output")
+            usage = answer["usage"]
+            summary = {
+                "num_calls": 1,
+                "total_prompt_tokens": usage["prompt_tokens"],
+                "total_completion_tokens": usage["completion_tokens"],
+                "total_tokens": usage["total_tokens"],
+            }
+        self.totals["judge" if judge else "actor"] += summary["total_tokens"]
         if not visible.get("content") and "tool_calls" not in visible:
             visible["content"] = ""
         if kind == "actor":
+            for key in self.actor_usage:
+                self.actor_usage[key] += summary[key]
             self.last_finish_reason = answer["choices"][0].get("finish_reason")
             event(
                 self.directory,

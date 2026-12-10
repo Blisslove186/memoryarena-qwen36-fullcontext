@@ -1,106 +1,66 @@
-"""Report immutable denominators and separate unresolved infrastructure cases."""
+"""Export complete frozen cohorts to the unmodified MAGE @1 reporting code."""
 
-from statistics import mean
+import json
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from .traces import atomic
+
+DATASETS = {"shopping": "webshop", "travel": "travelplan", "search": "websearch",
+            "math": "math", "physics": "phys"}
 
 
-def average(seq):
-    return mean(seq) if seq else None
+def save_usage(usage, filename):
+    atomic(Path(filename), usage)
 
 
-def summarize(domain, expected, results, fully_scored_metric=None):
-    successes, tasks, all_scores = [], [], []
-    slots, rewards, searches, tokens, judges, scorers = [], [], [], [], [], set()
-    for chain_id, ids in expected.items():
-        result = results.get(chain_id, {})
-        values = [result.get("outcomes", {}).get(i) for i in ids]
-        all_scores.extend(values)
-        complete = all(v is not None for v in values)
-        if complete:
-            tasks.append(average(values))
-        if domain in ("shopping", "travel"):
-            chain_success = 0 if 0 in values else (1 if complete else None)
-        else:
-            chain_success = values[-1]
-        if complete and fully_scored_metric is not None:
-            dataset = {
-                "shopping": "webshop",
-                "travel": "travelplan",
-                "search": "websearch",
-                "math": "math",
-                "physics": "phys",
-            }[domain]
-            chain_success = int(fully_scored_metric(dataset, values))
-        successes.append(chain_success)
-        if result.get("slot_progress") is not None:
-            slots.append(result["slot_progress"])
-        if "rewards" in result:
-            rewards.extend(v for v in result["rewards"].values() if v is not None)
-        if "search_calls" in result:
-            searches.append(result["search_calls"])
-        if "actor_tokens" in result:
-            tokens.append(result["actor_tokens"])
-            judges.append(result["judge_tokens"])
+def reference_report(directory, domain, expected, results, finish_task, summarize_results):
+    directory.mkdir(parents=True, exist_ok=True)
+    rows = []
+    scored = passed = 0
+    scorers = set()
+    for chain, ids in expected.items():
+        result = results.get(chain, {})
+        scores = [result.get("outcomes", {}).get(i) for i in ids]
+        scored += sum(s is not None for s in scores)
+        passed += sum(s for s in scores if s is not None)
         if result.get("scorer"):
-            scorers.add(str(result["scorer"]))
-    ns, nc = len(all_scores), len(successes)
-    scored = [v for v in all_scores if v is not None]
-    resolved = [v for v in successes if v is not None]
-    micro = average(scored) if len(scored) == ns else None
-    rate = average(resolved) if len(resolved) == nc else None
-    out = dict(
-        expected_chains=nc,
-        expected_subtasks=ns,
-        resolved_chains=len(resolved),
-        scored_subtasks=len(scored),
-        passed_subtasks=sum(scored),
-        successful_chains=sum(resolved),
-        SR=rate,
-        PS=micro,
-        PS_aggregation="micro_subtasks",
-        scorer=sorted(scorers),
-        SR_bounds=[sum(resolved) / nc, (sum(resolved) + nc - len(resolved)) / nc],
-        micro_PS_bounds=[sum(scored) / ns, (sum(scored) + ns - len(scored)) / ns],
-        mean_actor_tokens_per_chain=average(tokens) if len(tokens) == nc else None,
-        mean_local_judge_tokens_per_chain=average(judges)
-        if len(judges) == nc
-        else None,
-    )
-    if domain in ("math", "physics"):
-        out["macro_PS"] = average(tasks) if len(scored) == ns else None
-        out["mage_keyword_scores"] = alternative_metrics(
-            expected, results, "mage_outcomes", whole_chain=False,
+            scorers.add(result["scorer"])
+        if None in scores:
+            continue
+        pairs = [result["answer_pairs"][i] for i in ids]
+        # The actor has already finished, possibly in a different worker.
+        # Supply its recorded usage to MAGE's native finalizer, including when
+        # regenerating a report from disk without making any model requests.
+        trace = SimpleNamespace(save_trace=partial(save_usage, result["actor_usage"]),
+                                reset_trace=lambda: None)
+        with TemporaryDirectory(dir=directory) as tmp:
+            entry = finish_task(DATASETS[domain], int(chain), scores, pairs,
+                                SimpleNamespace(judge_count=0), trace, tmp)
+            for artifact in Path(tmp).iterdir():
+                artifact.replace(directory / artifact.name)
+        rows.append(
+            f"{entry['task_id']}\t{json.dumps(entry['sub_scores'])}\t{int(entry['task_success'])}"
+            f"\t{json.dumps(entry['answer_pairs'], ensure_ascii=False)}\n"
         )
-    if domain == "travel":
-        out.update(
-            sPS=average(slots) if len(scored) == ns else None,
-            groups_with_scored_constraints=len(slots),
-            memoryarena_legacy_scores=alternative_metrics(
-                expected, results, "legacy_outcomes", whole_chain=True,
-            ),
-        )
-    if domain == "shopping":
-        out["mean_environment_reward"] = (
-            average(rewards) if len(rewards) == ns else None
-        )
-    if domain == "search":
-        out.update(
-            final_Acc=rate,
-            mean_search_calls=average(searches) if len(searches) == nc else None,
-        )
-    return out
-
-
-def alternative_metrics(expected, results, field, *, whole_chain):
-    chains, subtasks = [], []
-    for chain_id, ids in expected.items():
-        outcomes = results.get(chain_id, {}).get(field, {})
-        values = [outcomes.get(i) for i in ids]
-        subtasks.extend(values)
-        success = (0 if 0 in values else 1 if None not in values else None)
-        chains.append(success if whole_chain else values[-1])
-    return {
-        "SR": average(chains) if None not in chains else None,
-        "PS": average(subtasks) if None not in subtasks else None,
-        "scored_subtasks": sum(score is not None for score in subtasks),
-        "expected_subtasks": len(subtasks),
+    # Publish MAGE-compatible rows even during recovery. Only a full frozen
+    # cohort can contribute a reported performance number.
+    target = directory / "results.csv"
+    pending = target.with_suffix(".pending")
+    pending.write_bytes("".join(rows).encode("utf8"))
+    pending.replace(target)
+    metrics = {
+        "expected_chains": len(expected), "resolved_chains": len(rows),
+        "expected_subtasks": sum(map(len, expected.values())), "scored_subtasks": scored,
+        "passed_subtasks": passed, "scorer": sorted(scorers), "PS_aggregation": "micro_subtasks",
+        "SR": None, "PS": None, "mean_actor_tokens_per_chain": None,
     }
+    if rows and len(rows) == len(expected):
+        upstream = summarize_results(directory)[1]
+        if upstream["total_tasks"] != len(rows) or upstream["token_tasks"] != len(rows):
+            raise ValueError("MAGE result or token denominator differs from the frozen cohort")
+        metrics.update(SR=upstream["SR"], PS=upstream["PS"],
+                       successful_chains=upstream["passed_tasks"],
+                       mean_actor_tokens_per_chain=upstream["avg_total_tokens"])
+    return metrics

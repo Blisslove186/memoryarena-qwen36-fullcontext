@@ -15,7 +15,8 @@ INPUTS = [
     'logs/worker-freeze.txt', 'logs/dependency-alignment.json', 'logs/model-config-probe.txt',
     'assets/.verified', 'repos/MemoryArena/.ready', 'repos/MAGE/.ready',
     'deploy/launch.py', 'deploy/inventory.py', 'deploy/runtime.sh', 'deploy/run-inside.sh',
-    'assets/search-runtime/references.jsonl', 'assets/mage-webshop-reference.py',
+    'deploy/actor-probe.py', 'deploy/finish_prep.py',
+    'assets/mage-webshop-reference.py',
     'assets/mage-webshop-v2/build.json', 'deploy/mage_webshop_server.py', 'deploy/mage_webshop_probe.py',
     'deploy/build_mage_webshop.py', 'deploy/fetch_mage_webshop_reference.py', 'deploy/assets/shop.json',
     'deploy/assets/mage-travel.json', 'deploy/assets/mage-search-index.json', 'deploy/assets/mage-embedding.json',
@@ -87,7 +88,7 @@ def main():
     tests = dict(zip(blocks[1::2], blocks[2::2]))
     required = {'test_protocol', 'test_reasoning_search', 'test_gpu_supervisor', 'test_shopping_travel',
                 'test_search_comparison', 'test_shopping_reference', 'test_webshop_protocol',
-                'test_search_mage', 'test_mage_travel_reasoning', 'test_formal_sandbox'}
+                'test_mage_backend_parity', 'test_search_mage', 'test_mage_travel_reasoning', 'test_formal_sandbox'}
     verified(required <= set(tests) and set(tests) == {p.stem for p in (BASE/'code/tests').glob('test_*.py')}
              and all(re.search(r'Ran [1-9]\d* tests? in ', body) and re.search(r'^OK$', body, flags=re.M)
                      for body in tests.values()), 'v3 integration tests failed, skipped or absent')
@@ -95,8 +96,6 @@ def main():
     search = record('protocol/mage-search-cpu.json')
     verified(search['backend'] == 'mage-hybrid' and search['live'] is False and search['dimensions'] == 4096
              and search['documents'] == 100195 and len(search['sparse_control']) == 6, 'hybrid CPU control failed')
-    verified(file_digest(BASE/'assets/search-runtime/references.jsonl') ==
-             '30f47bc2b28652c9a62611cc66713688fb45fd6dae97bff80c14df7fcce304a0', 'canonical references differ')
     sandbox = record('protocol/formal-sandbox-cpu.json')
     verified(sandbox['isolation_checked'] and sandbox['arithmetic_checked']
              and sandbox['image_id'] == record('protocol/deployment.json')['image_id'], 'formal tool control failed')
@@ -108,7 +107,8 @@ def main():
     travel = record('protocol/travel-live-control.json')
     verified(travel['protocol'] == 'mage-travel-v3' and travel['groups_mapped'] == 270 and travel['separate_sessions']
              and set(travel['positive'].values()) == {1} and 0 in travel['empty'].values()
-             and travel['forced_zero'] and travel['missing_unscored'], 'MAGE Travel controls failed')
+             and travel['scorer'] == 'MAGE TravelPlanEnv.score_travelers, changed slots'
+             and travel['missing_unscored'], 'MAGE Travel controls failed')
     repos = {'MemoryArena': '6cd9de14b71915e39ac742a20dc33785e14b6aab', 'MAGE': '868e36bd3bdb378250f2f7457af5960193c9598c'}
     for repo, rev in repos.items():
         verified((BASE / 'repos' / repo / '.ready').read_text().strip() == rev, 'repository version changed: ' + repo)
@@ -119,7 +119,7 @@ def main():
     verified(Path(service).is_file(), 'missing selected service executable')
     receipt = {
         'scope': 'prepared and CPU verified; requires live smoke with idle GPUs',
-        'protocol': 'mage-full-context-v3',
+        'protocol': 'mage-full-context-reference-v1',
         'files': {path: file_digest(BASE / path) for path in checks},
         'shopping_protocol': 'mage-webshop-full-context-v2',
         'model_shards': shards,

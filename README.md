@@ -27,13 +27,17 @@ python3 deploy/launch.py 0,3 --embedding-gpu 4
 
 使用同一主机上已获准的 embedding 服务时，启动参数改为 `--embedding-url http://127.0.0.1:8001/v1/embeddings`。如服务器设有统一的协作 GPU 锁目录，使用 `GPU_LOCK_DIR` 指定该目录。
 
-准备脚本按分段下载大文件，断点恢复时复用已下载片段。8B embedding 权重可从固定的 ModelScope 镜像获取，合并后仍按 Hugging Face 固定快照的 SHA-256 校验。已有同一 SHA-256 的 221 条 BrowseComp 标答时，准备阶段直接复用这些标答。Search 的 Pyserini 使用完整 OpenJDK 21 和 `jdk.incubator.vector` 模块。[权重文件清单](deploy/assets/mage-embedding.json) · [OpenJDK 文件清单](deploy/assets/mage-jdk.json)
+准备脚本按分段下载大文件，断点恢复时复用已下载片段。8B embedding 权重可从固定的 ModelScope 镜像获取，合并后仍按 Hugging Face 固定快照的 SHA-256 校验。Search 使用 MAGE 任务包中的短答案评分。Search 的 Pyserini 使用完整 OpenJDK 21 和 `jdk.incubator.vector` 模块。[权重文件清单](deploy/assets/mage-embedding.json) · [OpenJDK 文件清单](deploy/assets/mage-jdk.json)
 
 ## 结果文件
 
-默认结果目录为 `$STUDY_ROOT/runs/mage-full-context-v3/`。每条链的 `submissions.json` 记录当时的提交，`result.json` 记录判定和评分来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存原始请求、响应、动作和观察。工程阶段另存 `history-gate.json`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。如需要二次评分，启动时加 `--qwen-rescore`，评测完成后在同一批已保存的 Search 提交上生成本地 Qwen 评分、对照 JSON 和人工核查 TSV。
+默认结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v1/`。每条链的 `submissions.json` 保存模型提交，`result.json` 保存判定及来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存请求、响应、动作和观察。每个域的 `mage-metrics/results.csv` 和 `task_<id>_token_usage.json` 可交给 MAGE 原版 `benchmark/parse_results.py`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。正式结果只使用发布的分域评分规则。
+
+每次正式生成固定请求 65,536 个输出 token。vLLM 拒绝的超长请求会记录原始错误，抛异常的链按公开 runner 重新排队，持续的错误可能使当前阶段一直等待。已取得的有效成绩与出错尝试的轨迹分别保留。[协议及已知差异](docs/experiment-settings.md)
 
 ## 历史版本
+
+- [上一版 10% 实验](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/512b47add116aee49a16d51c02aabd4af8bb5f74) 保留旧版窗口处理、评分与客户端实现。
 
 - [v3 扩展名单](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/dc6c5bc1b9f6fe3731e950783ce5f00f7a7abb1e) 使用 Search 全量和其余四域约 40% 的样本，共 413 条正式链。
 - [v2 MAGE WebShop 参考版](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/v2-mage-webshop-full-context) 固定在 `1fd9f27`，含 WebShop 作者实现和旧四域协议。

@@ -1,8 +1,6 @@
-import gzip
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -11,91 +9,29 @@ from full_context.adapters import search_mage as search
 
 
 class SearchScoreTests(unittest.TestCase):
-    def test_primary_needs_only_bundle_answers_and_keeps_missing_scores(self):
-        ctx = SimpleNamespace(event=Mock(), forced_zero={"2"})
-        row = {"answers": ["A", "B", "C", "D"]}
-        submissions = {
-            "0": {"answer": "A", "cited_docids": [], "tool_counts": {"search": 2}},
-            "3": {"answer": "", "cited_docids": ["22"], "tool_counts": {"search": 1}},
-        }
+    def test_bundle_gold_native_matching_and_frozen_score_coverage(self):
+        ctx = SimpleNamespace(event=Mock())
+        row = {"answers": [" A ", "B"]}
+        submissions = {"0": {"answer": "A"}, "1": {"answer": "EMPTY_ANSWER"}}
         matcher = SimpleNamespace(
-            extract_exact_answer=str.strip, answer_matches=str.__eq__
+            extract_exact_answer=str.strip, answer_matches=Mock(side_effect=str.__eq__)
         )
         with (
             patch.object(search, "load_rows", return_value={"42": row}),
-            patch.object(search.legacy, "matcher", return_value=matcher),
-            patch.object(search.legacy, "references", side_effect=AssertionError),
+            patch.object(search, "load_mage_module", return_value=matcher),
         ):
             result = search.score(ctx, "42", submissions)
-        self.assertEqual(result["outcomes"], {"0": 1, "1": None, "2": 0, "3": 0})
-        self.assertEqual(result["search_calls"], 1)
-        self.assertEqual(result["all_subtask_search_calls"], 3)
-        self.assertEqual(result["scorer"], "mage-match")
-
-    def test_qwen_secondary_and_side_by_side_references(self):
-        with patch.object(
-            search.legacy, "score", return_value={"scorer": "qwen"}
-        ) as qwen:
-            self.assertEqual(
-                search.score(None, "0", {}, mode="qwen")["backend"], "mage-hybrid"
-            )
-            qwen.assert_called_once_with(None, "0", {}, mode="qwen")
-        with patch.object(
-            search.legacy,
-            "comparison_metadata",
-            return_value={
-                "0": {
-                    "1": {
-                        "question": "number?",
-                        "primary_reference": "2078",
-                        "secondary_reference": "2,078",
-                    }
-                }
-            },
-        ):
-            row = search.comparison_metadata(["0"])["0"]["1"]
-        self.assertEqual(row["primary_reference"], "2,078")
-        self.assertEqual(row["secondary_reference"], "2078")
-
-    def test_window_keeps_actual_searches_before_skipped_final_submission(self):
-        with TemporaryDirectory() as directory:
-            directory = Path(directory)
-            with gzip.open(directory / "trace.jsonl.gz", "wt", encoding="utf8") as out:
-                for sub, tool in (
-                    ("0", "search"),
-                    ("1", "search"),
-                    ("1", "get_document"),
-                ):
-                    out.write(
-                        json.dumps(
-                            {
-                                "kind": "search_tool_observation",
-                                "subtask": sub,
-                                "tool": tool,
-                            }
-                        )
-                        + "\n"
-                    )
-            ctx = SimpleNamespace(
-                event=Mock(), source_directory=directory, forced_zero={"1"}
-            )
-            row = {"answers": ["A", "B"]}
-            matcher = SimpleNamespace(
-                extract_exact_answer=str.strip, answer_matches=str.__eq__
-            )
-            with (
-                patch.object(search, "load_rows", return_value={"0": row}),
-                patch.object(search.legacy, "matcher", return_value=matcher),
+            matcher.answer_matches.assert_any_call("EMPTY_ANSWER", "B")
+            self.assertEqual(matcher.answer_matches.call_count, 2)
+            with self.assertRaisesRegex(
+                ValueError, "Missing Search subtask result for 42/1"
             ):
-                result = search.score(
-                    ctx,
-                    "0",
-                    {"0": {"answer": "A", "tool_counts": {"search": 1}}, "1": None},
-                )
-            self.assertEqual(result["outcomes"], {"0": 1, "1": 0})
-            self.assertEqual(
-                (result["all_subtask_search_calls"], result["search_calls"]), (2, 1)
-            )
+                search.score(ctx, "42", {"0": submissions["0"]})
+        self.assertEqual(result["outcomes"], {"0": 1, "1": 0})
+        self.assertEqual(
+            result["answer_pairs"], {"0": ["A", "A"], "1": ["B", "EMPTY_ANSWER"]}
+        )
+        self.assertEqual(result["scorer"], "mage-match")
 
 
 @unittest.skipUnless(
@@ -132,7 +68,10 @@ class NativeSearchTests(unittest.TestCase):
 
         ctx.ask_react = ask
 
+        document_lookups = []
+
         def get_document(docid):
+            document_lookups.append(docid)
             if docid == "914":
                 return json.dumps({"error": "unknown document"})
             return json.dumps({"docid": docid, "text": "actual read"})
@@ -161,7 +100,8 @@ class NativeSearchTests(unittest.TestCase):
         first_prompt = requests[0][1]
         self.assertIn("global objective", first_prompt)
         self.assertNotIn("unseen later clue", first_prompt)
-        self.assertNotIn("Store this", first_prompt)
+        self.assertIn("Store this failed query", first_prompt)
+        self.assertNotIn("Information Stored.", first_prompt)
         self.assertFalse(any("HIDDEN-" in request[1] for request in requests))
         self.assertEqual(ends["0"][0]["answer"], "first choice")
         self.assertIn(ends["0"][1]["mage_react_trace"], requests[3][2])
@@ -173,16 +113,11 @@ class NativeSearchTests(unittest.TestCase):
         self.assertEqual(sub["cited_docids"], ["14", "77", "914"])
         self.assertEqual(sub["corpus_valid_cited_docids"], ["14", "77"])
         self.assertIn("bogus", sub["raw_finish"])
-        self.assertEqual(sub["tool_counts"], {"search": 0, "get_document": 0})
-        provenance = {entry["docid"]: entry for entry in sub["citation_provenance"]}
-        self.assertEqual(provenance["14"]["first_document_read"], "0")
-        self.assertFalse(provenance["14"]["read_in_this_subtask"])
-        self.assertIsNone(provenance["77"]["first_document_read"])
-        self.assertEqual(provenance["77"]["first_returned_in_search"], "0")
-        self.assertIsNone(provenance["914"]["first_returned_in_search"])
-        self.assertFalse(provenance["914"]["exists_in_corpus"])
+        # One actual read, then all numeric citations checked at each Finish.
+        self.assertEqual(document_lookups, ["14", "14", "14", "77", "914", "14"])
         self.assertEqual(
-            sum(kind == "search_tool_observation" for kind, _ in events), 2
+            [event["name"] for kind, event in events if kind == "mage_action"
+             and event["name"] in ("search", "get_document")], ["search", "get_document"]
         )
 
 

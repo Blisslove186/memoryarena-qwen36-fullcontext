@@ -1,5 +1,4 @@
 """CPU controls for MAGE Travel's 1-based query mapping, real selections and scores."""
-import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,25 +36,22 @@ def verify():
         for i, plan in enumerate(row["answers"])
     }
     with TemporaryDirectory() as td:
-        ctx = SimpleNamespace(directory=Path(td), forced_zero=set())
+        ctx = SimpleNamespace(directory=Path(td))
         positive = travel_mage.score(ctx, gid, supplied)
-        if set(positive["outcomes"].values()) != {1} or set(positive["legacy_outcomes"].values()) != {1}:
-            raise RuntimeError("Reference plans failed the two Travel score controls")
+        if set(positive["outcomes"].values()) != {1}:
+            raise RuntimeError("Reference plans failed MAGE score_travelers")
         sid = next(iter(supplied))
         submitted = dict(supplied)
         del submitted[sid]
         if travel_mage.score(ctx, gid, submitted)["outcomes"][sid] is not None:
             raise RuntimeError("Unscored submission was not preserved")
-        ctx.forced_zero.add(sid)
-        if travel_mage.score(ctx, gid, submitted)["outcomes"][sid] != 0:
-            raise RuntimeError("Forced window termination lost its zero")
         empty = {s: {**v, "plan_json": [], "completed": False} for s, v in supplied.items()}
-        scored = travel_mage.score(SimpleNamespace(directory=Path(td), forced_zero=set()), gid, empty)
+        scored = travel_mage.score(ctx, gid, empty)
         if 0 not in scored["outcomes"].values():
             raise RuntimeError("Incomplete plans unexpectedly passed every Travel member")
     return {"protocol": "mage-travel-v3", "groups_mapped": len(ids), "sample_id": gid,
             "csv_row": ids[gid], "queries_returned_options": True, "separate_sessions": True,
-            "positive": positive["outcomes"], "empty": scored["outcomes"], "forced_zero": True,
+            "positive": positive["outcomes"], "empty": scored["outcomes"], "scorer": positive["scorer"],
             "missing_unscored": True}
 
 

@@ -2,7 +2,6 @@
 
 import ast
 from functools import lru_cache
-import gzip
 import inspect
 import json
 import os
@@ -11,29 +10,23 @@ from textwrap import dedent
 from threading import Lock
 from types import SimpleNamespace
 
-from . import search as legacy
 from .mage_react import baseline_examples, load_mage_module, run_subtask
 from .reasoning import load_rows
 
 
-catalog = legacy.catalog
 _environment_lock = Lock()
+
+
+def catalog():
+    return {
+        cid: [str(index) for index in range(len(row["questions"]))]
+        for cid, row in load_rows("progressive_search", 221).items()
+    }
 
 
 @lru_cache(maxsize=1)
 def _environment():
     module = load_mage_module("websearch", "search_env")
-    # Keep the router and ranking in the pinned upstream implementation. A
-    # hung local embedding service must surface as a recoverable infrastructure
-    # error. This only wraps requests in the upstream Search module.
-    import requests
-
-    def post_embedding(url, **kwargs):
-        with requests.Session() as session:
-            session.trust_env = False
-            return session.post(url, timeout=(5, 180), **kwargs)
-
-    module.requests = SimpleNamespace(post=post_embedding)
     return module.BrowseCompPlusEnv(
         search_mode="hybrid",
         bm25_index_path=os.environ["MAGE_SEARCH_BM25_INDEX"],
@@ -66,12 +59,7 @@ def role_and_constraint(agent):
         for kw in constructor.keywords
         if kw.arg in ("role", "constraint")
     }
-    role = "\n".join(
-        line
-        for line in prompts["role"].split("\n")
-        if not line.lstrip().startswith("- Store brief notes")
-    )
-    return role, prompts["constraint"]
+    return prompts["role"], prompts["constraint"]
 
 
 def task_instruction(agent, questions, index, records):
@@ -103,67 +91,12 @@ def task_instruction(agent, questions, index, records):
     return re.sub(r"(?m)^(  )\[Step \d+\] (Sub-Q \d+:)", r"\1\2", instruction)
 
 
-def search_examples(agent, env):
-    examples = baseline_examples(agent, env=env)
-    for _, chain, _ in examples:
-        for action, _ in chain:
-            if action is not None and action.name == "Think":
-                # Three example thoughts in the pinned source still tell the
-                # actor to Store. Keep their observations and next search plan.
-                thought = action.params["response"]
-                thought = thought.replace("Store this failed query and try", "Try")
-                action.params["response"] = re.sub(r" Store this [^.]+\.", "", thought)
-    return examples
-
-
-class Evidence:
-    """Track only results actually returned to the actor during this subtask."""
-
-    def __init__(self, ctx, sub):
-        self.ctx, self.sub = ctx, sub
-        self.counts = {"search": 0, "get_document": 0}
-        self.hits, self.reads = [], []
-
-    def wrap(self, action_type, env):
-        evidence = self
-
-        class Observed(action_type):
-            def __call__(self, *args, **kwargs):
-                name = self.action_name
-                evidence.counts[name] += 1
-                try:
-                    result = super().__call__(*args, **kwargs)
-                except TypeError as error:
-                    evidence.record(name, None, str(error))
-                    raise
-                evidence.record(name, result)
-                return result
-
-        return Observed(env)
-
-    def record(self, name, result, error=None):
-        try:
-            payload = json.loads(result) if result is not None else None
-        except json.JSONDecodeError:
-            payload = None  # Upstream returns a plain string for invalid parameters.
-        if name == "search" and isinstance(payload, list):
-            self.hits.extend(str(d["docid"]) for d in payload)
-        if name == "get_document" and isinstance(payload, dict) and "text" in payload:
-            self.reads.append(str(payload["docid"]))
-        self.ctx.event(
-            "search_tool_observation",
-            subtask=self.sub,
-            tool=name,
-            observation=result if error is None else error,
-        )
-
-
 def run(ctx, chain_id):
     module = load_mage_module("websearch", "search_mage_agent")
     agent = module.SearchMAGEAgent
     env = environment()
     role, constraint = role_and_constraint(agent)
-    examples = search_examples(agent, env)
+    examples = baseline_examples(agent, env=env)
     questions = load_rows("progressive_search", 221)[chain_id]["questions"]
     ctx.event(
         "retrieval_configuration",
@@ -173,7 +106,6 @@ def run(ctx, chain_id):
         action_thinking=False,
     )
     previous, records = [], []
-    first_hit, first_read = {}, {}
     for index in range(len(questions)):
         sub = str(index)
         ctx.begin(sub)
@@ -181,11 +113,7 @@ def run(ctx, chain_id):
         ctx.event(
             "mage_search_task", original_goal=questions[index], instruction=instruction
         )
-        evidence = Evidence(ctx, sub)
-        actions = [
-            evidence.wrap(cls, env)
-            for cls in (module.SearchAction, module.GetDocumentAction)
-        ]
+        actions = [module.SearchAction(env), module.GetDocumentAction(env)]
         raw, reason, chain = run_subtask(
             ctx,
             instruction=instruction,
@@ -197,41 +125,21 @@ def run(ctx, chain_id):
             examples=examples,
             thinking=False,
         )
-        answer, cited = module._parse_finish_response(raw)
-        for docid in evidence.hits:
-            first_hit.setdefault(docid, sub)
-        for docid in evidence.reads:
-            first_read.setdefault(docid, sub)
+        answer, cited = module._parse_finish_response((raw or module.EMPTY_TAG).strip())
+        answer = answer or module.EMPTY_TAG
         # The MAGE completion hook removes nonexistent citations. Preserve the
         # submitted IDs as well. A diagnostic lookup does not count as a read
         # by the actor and its document body never enters the prompt.
-        known_citations = {
+        valid_cited = [
             docid
-            for docid in dict.fromkeys(cited)
-            if docid in first_hit
-            or docid in first_read
-            or "error" not in json.loads(env.get_document(docid))
-        }
-        valid_cited = [docid for docid in cited if docid in known_citations]
-        provenance = [
-            {
-                "docid": docid,
-                "first_returned_in_search": first_hit.get(docid),
-                "first_document_read": first_read.get(docid),
-                "read_in_this_subtask": docid in evidence.reads,
-                "exists_in_corpus": docid in known_citations,
-            }
             for docid in cited
+            if "error" not in json.loads(env.get_document(docid))
         ]
         submission = {
             "answer": answer,
             "raw_finish": raw,
             "cited_docids": cited,
             "corpus_valid_cited_docids": valid_cited,
-            "citation_provenance": provenance,
-            "tool_counts": evidence.counts,
-            "retrieved_docids": evidence.hits,
-            "read_docids": evidence.reads,
         }
         # Use the original goal once per historical fragment. The current
         # upstream instruction already repeats the main question and compact
@@ -244,69 +152,34 @@ def run(ctx, chain_id):
         previous.append(trace)
 
 
-def score(ctx, chain_id, submissions, *, mode=None):
-    if mode == "qwen":
-        result = legacy.score(ctx, chain_id, submissions, mode="qwen")
-        result["backend"] = "mage-hybrid"
-        return result
-    if mode not in (None, "mage-match"):
-        raise ValueError(f"Unknown Search v3 scorer: {mode}")
+def score(ctx, chain_id, submissions):
     row = load_rows("progressive_search", 221)[chain_id]
-    module = legacy.matcher()
+    module = load_mage_module("websearch", "search_env")
     outcomes = {}
-    search_calls = {}
+    pairs = {}
     for i, reference in enumerate(row["answers"]):
         sub = str(i)
         item = submissions.get(sub)
-        search_calls[sub] = item["tool_counts"]["search"] if item else 0
-        if sub in ctx.forced_zero:
-            outcomes[sub] = 0
-        elif item is None:
-            outcomes[sub] = None
-        else:
-            expected = module.extract_exact_answer(reference)
-            predicted = module.extract_exact_answer(item["answer"])
-            outcomes[sub] = int(
-                bool(predicted) and module.answer_matches(predicted, expected)
-            )
-            ctx.event(
-                "offline_search_match",
-                subtask=sub,
-                mode="mage-match",
-                parsed=outcomes[sub],
-                extracted_answer=predicted,
-                reference=expected,
-            )
-    if ctx.forced_zero and hasattr(ctx, "source_directory"):
-        with gzip.open(
-            ctx.source_directory / "trace.jsonl.gz", "rt", encoding="utf8"
-        ) as stream:
-            for line in stream:
-                event = json.loads(line)
-                if (
-                    event["kind"] == "search_tool_observation"
-                    and event["tool"] == "search"
-                    and event["subtask"] in ctx.forced_zero
-                ):
-                    search_calls[event["subtask"]] += 1
+        if item is None:
+            raise ValueError(f"Missing Search subtask result for {chain_id}/{sub}")
+        expected = module.extract_exact_answer(reference)
+        predicted = module.extract_exact_answer(item["answer"])
+        pairs[sub] = [expected, predicted]
+        outcomes[sub] = int(module.answer_matches(predicted, expected))
+        ctx.event(
+            "offline_search_match",
+            subtask=sub,
+            mode="mage-match",
+            parsed=outcomes[sub],
+            extracted_answer=predicted,
+            reference=expected,
+        )
     final = str(len(row["answers"]) - 1)
     return {
         "outcomes": outcomes,
         "final_accuracy": outcomes[final],
         "scorer": "mage-match",
         "backend": "mage-hybrid",
-        "search_calls": search_calls[final],
-        "all_subtask_search_calls": sum(search_calls.values()),
+        "answer_pairs": pairs,
         "subtask_scoring": "MAGE short-answer matching on each frozen bundle reference",
     }
-
-
-def comparison_metadata(chain_ids):
-    data = legacy.comparison_metadata(chain_ids)
-    for metadata in data.values():
-        for sub in metadata.values():
-            sub["primary_reference"], sub["secondary_reference"] = (
-                sub["secondary_reference"],
-                sub["primary_reference"],
-            )
-    return data

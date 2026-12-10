@@ -36,18 +36,19 @@ class NativeFixture:
 
 class TestShoppingReference(unittest.TestCase):
     def test_use_recorded_purchase_reward_not_just_visible_asin(self):
-        row = {"answers": [{"target_asin": "A"}] * 3}
+        row = {"answers": [{"target_asin": "A"}] * 2}
         submissions = {
             "1": {"session_reward": 0, "session_asin": "A"},
             "2": {"session_reward": 1, "session_asin": "A"},
-            "3": None,
         }
         with patch.object(reference, "_rows", return_value={"9": row}):
-            result = reference.score(
-                SimpleNamespace(forced_zero={"3"}), "9", submissions
-            )
-        self.assertEqual(result["outcomes"], {"1": 0, "2": 1, "3": 0})
-        self.assertEqual(result["answer_pairs"]["3"], ["A", ""])
+            result = reference.score(None, "9", submissions)
+            with self.assertRaisesRegex(
+                ValueError, "Missing WebShop session result for 9/2"
+            ):
+                reference.score(None, "9", {"1": submissions["1"], "2": None})
+        self.assertEqual(result["outcomes"], {"1": 0, "2": 1})
+        self.assertEqual(result["answer_pairs"]["2"], ["A", "A"])
         self.assertEqual(result["chain_success"], 0)
 
     @unittest.skipUnless(

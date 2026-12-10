@@ -1,40 +1,75 @@
-# MemoryArena Full Context 实验设置
+# MemoryArena Full Context 实验设置与论文差异
 
-本版使用 **Qwen3.6-27B、MAGE BaseAgent 文本 ReAct、完整可见历史**。WebShop 使用作者公布的直接实现。其他四域按作者关于基线共享角色提示、任务约束和少样本示例的说明，从固定公开代码适配。Search 以复现论文表 3 的 Search Full Context 协议为目标，公开可核实的组件直接复用。[作者的 Full Context 说明及代码](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985)
+本实验用 **Qwen3.6-27B、文本 ReAct 和链内完整可见历史**评测五个子域。主结果采用 MAGE 的分域判定和汇总程序。本实验保留每域约 10% 的固定样本，每条正式链运行一次（@1），推理服务使用两张 GPU（TP=2）。表 3 是外部参照；下表中的论文数字是已发表结果，本页没有新增跑分。[MAGE 论文 §4.1 与表 3](https://arxiv.org/html/2606.06090v2#S4.T3) · [冻结名单](../protocol/manifest.json)
 
-## 样本、模型和运行
+作者确认表 3、表 4 的代码版本为 `868e36b`，并说明各基线共用 BaseAgent、任务角色、全局约束与 ReAct 示例。作者公开的 **WebShop Full Context** 代码给出了逐题交互和完整历史传递的直接依据。Travel、Search、Math、Physics 的独立 Full Context 入口、历史请求与逐链原始记录仍未公开。这四域以同一 BaseAgent 和作者发布的分域工具、示例及评分器重建。[作者对提交版本的说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7252567183) · [作者的 WebShop Full Context 实现](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985)
 
-- **正式名单。** Shopping 15 链 90 子题、Travel 27 链 180 子题、Search 22 链 164 子题、Math 4 链 36 子题、Physics 2 链 8 子题。每域按原始数字 ID 排序，再以固定种子 `20261207:<domain>` 等概率、无放回抽取四舍五入到整条链的 10%。工程题从剩余 ID 抽取。5 条冒烟链使用 1 个 worker，10 条工程验证链和 70 条正式链使用 8 个 workers。各域依次执行。[冻结配置](../protocol/manifest.json)
-- **模型服务。** Qwen3.6-27B，固定 `6a9e13bd6fc8f0983b9b99948120bc37f49c13e9`，BF16，Python 3.12，vLLM 0.20.0，默认 TP=2，显存利用率 0.94，prefix caching。Actor 请求省略 `temperature`、`top_p`、`top_k` 和 seed，采用权重快照的生成默认值。Search 动作生成采用公开方法组的 `enable_thinking=false`。其余四域采用共享默认开启。显式 `Think` 属于可见动作，模型内部 reasoning 单独记录。
-- **历史和预算。** 各子任务新建 ReAct 代理，跨子任务回填此前的问题、已解析动作、真实观察和提交。窗口 131,072，每次生成上限 65,536，实际受剩余窗口限制。各域每个子题步数上限依次为 60、40、30、30、30。窗口耗尽时结束该链，当前与之后未完成子题计零，保留已完成结果。公开 MAGE 源码固定在 `868e36b`，任务数据固定在 `da1a37c`。[公共运行入口](../full_context/runner.py) · [模型客户端](../full_context/actor_client.py)
-- **尝试与落盘。** 各域正式 `@1`，答错、未完成和预算耗尽保留原结果。基础设施失败允许一次阶段恢复，已经原样落盘的提交只补判。主报告采用固定分母，保留覆盖率、逐题原始提交及每次尝试的轨迹。工程阶段核对实际请求中完整的历史与实际使用的 prompt token。
+## 任务、预算和参照值
 
-## 与 v2 的变化
+| 域 | 全量链 | 正式链 | 正式子题 | 每子题动作上限 | 论文报告轮次 | 表 3 Full Context 的 SR / PS |
+|---|---:|---:|---:|---:|---:|---:|
+| Bundled Web Shopping | 150 | 15 | 90 | 60 | @3 | 33.33% / 75.78% |
+| Group Travel Planning | 270 | 27 | 180 | 40 | @1 | 5.19% / 40.70% |
+| Progressive Web Search | 221 | 22 | 164 | 30 | @1 | 48.42% / 28.03% |
+| Formal Reasoning — Math | 40 | 4 | 36 | 30 | @3 | 40.00% / 41.24% |
+| Formal Reasoning — Physics | 20 | 2 | 8 | 30 | @2 | 65.00% / 69.77% |
+| **合计** | **701** | **70** | **478** | | | |
 
-| 域 | v2 | 当前版 |
+在每域将原始链 ID 按数字升序排列，以 Python `Random("20261207:<domain>")` 等概率无放回抽取 `round(域内链数 × 0.10)` 条。随后从剩余链抽 1 条冒烟、2 条工程验证，合计另有 5 链 32 子题和 10 链 58 子题。正式链保留全部子题和原始顺序。冒烟 1 worker，验证和正式 8 workers，各域顺序执行；这些是独立链的并发数。公开 `run.sh` 使用各域全量、8 workers。Math 每条正式链对应 25 个 SR 百分点，Physics 每条对应 50 个百分点，解读差异时应同时给出成功条数。[抽样程序](../full_context/manifest.py) · [公开预算与并发设置](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/run.sh#L29-L70) · [作者对报告轮次的说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052)
+
+## 模型服务和真实请求
+
+| 项目 | 本实验 | 对齐依据和边界 |
 |---|---|---|
-| WebShop | 作者发布的参考实现 | 同一参考片段、角色、购物工具、商品与结账 reward |
-| Travel | 原生 JSON 工具查询，靠文本行程评分 | MAGE 旅行工具和真实选择状态，从当前旅客实际状态评分。MAGE 短名单槽位口径作主评分，旧六槽位规则和 sPS 作对照 |
-| Search | SQLite FTS5 BM25，逐题揭露，Qwen 语义主评，88 链 | MAGE Lucene 和本地 Qwen3-Embedding-8B/FAISS，主问题从第一步可见，文本 `Finish`，`mage-match` 主评，22 条正式链 |
-| Math | 原生工具再次调用模型，直接文本作答 | MAGE 数学提示和实际 `Think`、`SymbolicReasoning`、`CodeExecutor`、`Finish` |
-| Physics | 与 Math 共用原生 actor 协议，判分使用物理 rubric | MAGE 物理角色与约束、实际计算工具、原物理裁判提示 |
+| Actor | `Qwen/Qwen3.6-27B`，BF16，权重固定为 `6a9e13bd6fc8f0983b9b99948120bc37f49c13e9`，无适配器 | 论文确认模型名；历史权重、tokenizer、chat template 与生成配置的精确快照未披露 |
+| 服务 | Python 3.12、vLLM 0.20.0（本地构建标识 `+cu129`）、TP=2、DP=1、总窗口 131,072、显存利用率 0.94、`qwen3` reasoning parser、prefix caching、language-model-only | 论文使用 A100、Python 3.12、vLLM 0.20.0；公开服务脚本示例 TP=4。本次拟用双卡均报告为 NVIDIA GeForce RTX 4090，每张 49,140 MiB；实际分配以启动回执为准 |
+| Actor 采样 | 不发 `temperature`、`top_p`、`top_k`、请求级 seed。服务使用 `generation-config=auto`，启动时校验固定权重的默认 1.0 / 0.95 / 20 | 与公开后端省略未指定字段一致。解码有随机性，历史每个请求的生效采样值未单独核实 |
+| 输入与输出 | system 消息为 `You are a helpful assistant.`，user 消息为 BaseAgent 渲染的完整文本。工具通过文本动作执行。每次请求固定 `max_completion_tokens=65536`，含本轮模型思考和可见输出 | 复用共享后端的请求上限。模板输入超过 65,536 tokens 时，请求的输入和输出预算之和可能超过 131,072；保留服务器返回，不删旧记录、不自行缩小预算 |
+| Thinking | Shopping、Travel、Math、Physics 动作开启；Search 动作关闭且发送停止序列 `"\nObservation: "`。四域的启停依据是公开共享默认或方法组配置 | `Think` 是模型选择的一种可见动作。服务的内部 reasoning 单独保存，不回填；服务未分离时沿用上游内联思考块处理。历史 Full Context 的逐域、逐步开关未全部披露 |
+| 推理裁判 | Math、Physics 离线裁判使用相同模型和该域 rubric，thinking 开启，`temperature=0`、`top_p=1`、`seed=2026` | 作者确认两个推理域执行和判分使用同一模型，公开 `evaluate_reasoning` 给出裁判采样字段。裁判输出独立于 actor 历史 |
 
-### Travel
+模型服务脚本、请求参数和固定权重的生成配置可分别逐项核验。[论文实验配置](https://arxiv.org/html/2606.06090v2#S4.SS1) · [公开服务脚本](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/serve_llm.sh) · [公开请求后端](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/LLMBackend.py#L98-L159) · [权重默认参数](https://huggingface.co/Qwen/Qwen3.6-27B/blob/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9/generation_config.json) · [本地客户端](../full_context/actor_client.py)
 
-以原始 ID 映射 MAGE 的 `train.csv`，按旅客绑定环境会话。基准行程和先前旅客的真实动作回执进入链内历史。候选由 `RestaurantSearch` 和 `AccommodationSearch` 获取，`SelectRestaurant` 与 `SelectHotel` 落入环境，`CurrentCost` 查询已有安排。MAGE 评分对照基础旅客与标准行程，按规范化后的值比较发生变化的交通、餐饮和住宿槽位。已有实际选择的部分计划可以保留，供评分检查。另保存同结构化计划的 MemoryArena 旧规则结果和 sPS。[运行环境](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/travelplan/travelplan_env.py) · [评分器](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/travelplan/TravelPlanEnv/scoring.py)
+### @1、窗口与故障
 
-### Search
+@1 指保留一次完成的正式链作答。模型答错、步数用完和正常生成的长度终止均保留。本实验不根据判错回滚较早答案。公开后端在指定的限流、超时、连接失败、OOM 和部分 5xx 服务错误下，每个请求最多尝试 3 次，间隔 30 秒；这与论文所说的最终 @2、@3 属于不同层次。原表 Full Context 各次如何触发、从哪里重试、怎样合并结果，作者尚未给出逐域实现。方法组的内部验证、回溯和 Shopping 特定样本的重试例外不能直接套用。[上游后端错误处理](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/LLMBackend.py#L141-L159) · [作者轮次说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052)
 
-1. 使用原生 `BrowseCompPlusEnv`、Lucene BM25 和本地 `Qwen/Qwen3-Embedding-8B` 服务。查询按原前缀编码，CPU FAISS 从固定文档向量分片取近邻。名义 `k=10`，默认两路各 6 条，BM25 结果在前，按 ID 去重，最多 12 条。摘要以 512 字符为预算，`get_document` 在 10,000 字符后截断。完全保留当时工具实际返回的内容。[混合检索实现](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/websearch/search_env.py) · [固定索引](https://huggingface.co/datasets/Tevatron/browsecomp-plus-indexes/tree/b3f37f70c33829eb09d04784a54277a31871fd63)
-2. 采用原动作 `search`、`get_document`、`Think`、`Finish`。第一子题就可见最终主问题，其他子题顺序揭示。 `Finish` 提供短答案与文档 ID。保留 ID 首次被检索、首次真正读取的子题，便于从同一轨迹追查模型用了哪一段证据。[公开提示和任务构造](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/websearch/search_mage_agent.py)
-3. 主结果使用公开 `extract_exact_answer` 与 `answer_matches` 匹配任务包标答。SR 由末题决定，PS 是全部子题微平均。文档引用用于轨迹分析，匹配列由短答案决定。本地 Qwen 可对同一提交补评，末题使用原 BrowseComp 参考答案。论文表 3 报 SR、PS 和每链累计 tokens。本工程额外记录搜索调用数。[评测源码](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/evaluate.py#L118-L147) · [本仓库 Search 适配器](../full_context/adapters/search_mage.py)
+固定输出预算导致服务拒收请求时，原始请求和错误会落盘。上游 `run_and_log` 与本实验均在域内循环重试发生异常的任务链，直到完成。已经完成的链和已经落盘的整链提交会复用；若中途异常、尚无整链提交，则从链首重新运行，并保留旧尝试。可持续复现的 HTTP 400 也可能使该域一直等候，需人工停止、检查服务响应；在完成前仍是覆盖缺失。正常生成返回的 `finish_reason=length` 单独保留。Math、Physics 原始裁判为服务异常定义了字符串回退，逐题标记。论文未披露这些失败发生率或最终报告前的手工处理。[本地评测入口](../full_context/runner.py) · [上游整链异常恢复](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/evaluate.py#L300-L350)
 
-### Math 与 Physics
+## 五域交互与判分
 
-采用各自的 MAGE 角色、约束与示例，使用 `SymbolicReasoning` 和 `CodeExecutor` 输出真实计算观察。生成代码在隔离的 CPU Docker 容器执行。每题判分使用原 MAGE 分域 rubric 和累计已公开背景，本地 Qwen 裁判参数为 temperature 0、top_p 1、seed 2026。主结果对无效 verdict 保留未评分状态，另存按 MAGE 关键词和异常回退得到的对照。PS 主表改为子题微平均，链宏平均另列。记录 Math、Physics 各自每链平均 actor tokens 及两者之和。裁判的输入、输出和 tokens 单独落盘。[数学工具](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/math/math_actions.py) · [MAGE 评测入口](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/evaluate.py#L149-L198)
+**WebShop。** 实际调用作者贴出的 Full Context 评测循环。每条购物链共用环境，每个产品目标使用独立会话和一个新 BaseAgent。提示包含当前商品、全局规则、探索多个候选和翻页比较的购物示例；静态示例共 19 对动作与观察。可见动作为 `Think`、`search`、`click`、`Finish`。此前产品目标和实际动作链按顺序回填。购买和 Finish 是两个事件。下单成功与否按环境会话 reward 判定，购买商品与目标 ASIN 匹配得 1。仅浏览正确 ASIN 不会产生购买分。引入本地服务端口、每链状态隔离和日志钩子，按固定商品库和 MAGE 全库索引配方构建索引；作者未公布生产索引的逐文件哈希。[作者参考代码](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985) · [购物评分](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/webshop/WebShopEnv/web_agent_site/engine/goal.py#L344-L350) · [本地适配](../full_context/adapters/shopping_reference.py)
 
-## 与表 3 比较时的边界
+**Travel。** 用原始任务 ID 按公开映射匹配 `train.csv`，每位旅客绑定独立会话，当前任务显式给出基础旅客的需求和固定行程。此前旅客的需求、搜索、候选、选择及回执通过历史传回。工具为 `RestaurantSearch`、`AccommodationSearch`、`SelectRestaurant`、`SelectHotel`、`CurrentCost`，另有 `Think`、`Finish`。动作真实写入环境，口头声明不改变行程。保留旅行角色、比较规则、示例中可执行的步骤，去掉要求使用 Store、Backtrace 和压缩记忆的提示。每位旅客按 MAGE `score_travelers` 对实际状态判分，只检查相对基础行程发生变化的交通、早餐、午餐、晚餐和住宿槽，并作规范化精确比较。有实际选择的未完成计划可按上游保留；没有改动约束时依上游直接通过。历史 Full Context 的提示排版未公开。作者说明 Travel 公开前曾重构并修复错误，当前公开代码的得分可能高于论文。[公开旅行任务与动作](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/travelplan/travelplan_mage_agent.py#L448-L487) · [实际评分](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/travelplan/TravelPlanEnv/scoring.py#L77-L195) · [本地适配](../full_context/adapters/travel_mage.py)
 
-Search Full Context 外部参照是 **SR 48.42%、PS 28.03%、6,045K tokens/链**。本版 Search 分数基于 221 条任务链中的 22 条固定样本。运行使用原生混合检索、短答案匹配和 `@1`，按公开 Search 方法组关闭动作生成 thinking。作者发布的可运行 Full Context 片段覆盖 WebShop。历史 Search Full Context 的逐步请求、提示精确拼法、thinking 开关与内部验证细节没有单独披露。公开 Search **方法组**在 `@1` 下仍可验证、回退和更新较早答案。本版完整历史保存每次原提交，禁用这些方法机制。历史权重和索引快照的精确校验值亦待确认。[论文表 3](https://arxiv.org/html/2606.06090v2#S4.T3) · [作者的 WebShop 参考与基线说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985)
+**Search。** 从第一道子题开始给出最终主问题，后续子题按序出现。公开角色和约束要求查找语料、阅读证据、通过 `Finish` 提交简答与文档 ID。使用公开的 `search`、`get_document`、`Think`、`Finish`，保留公开角色与约束的原话，示例剔除 Store／Backtrace 动作及其观察。原角色及某些保留的 Think 示例仍会提到 Store，实际动作列表没有这个工具。记录早先实际提交的答案与文档；运行中不进行方法组的树回溯、对早期空答的末题回填或 Finish 后强制语义验证。检索使用 `BrowseCompPlusEnv` 的 hybrid 模式：Lucene BM25 和 Qwen3-Embedding-8B／CPU FAISS 各取 6 个候选，先列 BM25 结果再按文档 ID 去重，最多 12 个。摘要名义预算是 512 **字符**，读取正文超过 10,000 字符时截断；完整保留当时可见的返回。判分对每道题从任务包提取短答案，经上游 `extract_exact_answer`、`answer_matches` 处理别名、正规化、双向整词匹配。引用记录用于复查，分数取决于提交答案。中间子题的包内短标答可能与问题字面要求不一致，因此 PS 的含义是与该评分规则一致。资料未披露 Full Context 独立提示、每轮检索结果或文档索引快照。[任务构造和角色](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/websearch/search_mage_agent.py#L262-L392) · [检索与匹配](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/websearch/search_env.py) · [本地适配](../full_context/adapters/search_mage.py)
 
-作者说明论文 WebShop、Math 最终报告 `@3`，Physics 报 `@2`，Travel、Search 报 `@1`。本版五域统一用约 10% 的任务链进行 `@1` 验证。公开 Travel 实现修复过错误，作者指出分数可以变化。论文披露 A100，公开 actor 脚本示例 TP=4。本实验默认 TP=2。窗口预检、故障保留和 Search embedding 请求的连接／读取超时（5／180 秒）属于本项目运行协议。[作者对报告轮次及 Travel 修正的说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052) · [公开模型启动脚本](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/serve_llm.sh)
+**Math 和 Physics。** 分别使用数学、物理的角色、约束及示例，保留 `Think`、`SymbolicReasoning`、`CodeExecutor`、`Finish`，移除树管理步骤。提示要求先推导再给简洁最终答案，Physics 还要求在适当时检查单位或极限。按上游清理并去重截至当前题已揭示的背景，下一题继承此前可见的问题、推导、代码、实际观察和最终提交。普通 BaseAgent 接受 Finish，未加入方法组的推理步强制门、用金标判断的中间验证或重做。符号动作使用固定版本的 MAGE 实现；Python 在单独的限资源、无网络 CPU 容器中执行，只把工具结果交还模型。隔离属于本地执行条件，长时、超内存或依赖宿主环境的代码可能得到不同反馈。两域分别直接调用 `MathEnvironment.judge_answer` 和 `PhysEnvironment.judge_answer`，走上游提示、判词解析、缓存和异常回退。已尝试但提交空串的题仍送裁判；基础设施导致缺失的提交保留未评分。服务故障触发的字符串匹配在逐题记录单独标记。论文未公开 Full Context 各轮是否有额外检查。[数学提示与动作](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/math/math_mage_agent.py) · [物理提示](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/phys/phys_mage_agent.py) · [公开裁判调用](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/evaluate.py#L150-L199) · [本地适配](../full_context/adapters/reasoning_mage.py)
+
+## 指标、可比性和产物
+
+整链 SR 采用上游定义：Shopping 和 Travel 要求所有子题成功，Search、Math 和 Physics 取末题。PS 将各域所有子题的判定放在一起，按通过数除以子题总数计算。正式出口直接调用上游 `finish_task`，按其结果格式保存每链的逐题 0/1、整链判定与参考／提交答案对，并调用固定版本 `benchmark/parse_results.py` 汇总。各域使用单一主评分口径；Window 或网络错误造成的缺失独立报告覆盖情况。旧原生交互版的属性分、六槽计划分以及自定义严格判词，属于旧协议结果。[上游任务级判定](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/evaluate.py#L39-L72) · [上游汇总](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/parse_results.py#L46-L105)
+
+每链 token 消耗累计该链各轮真实 actor 输入与输出，包含每次重新送入模型的历史和服务计入生成的 reasoning。一次请求占用的窗口、累计消耗和离线裁判用量是三个不同量。论文表 3 的 Shopping、Travel、Search Full Context 分别报告每链 1,528K、3,211K、6,045K tokens，Math/Physics 合列为 1,782K。作者明确解释的是 MAGE 方法行的 1,195K 为两个域各自每链均值之和；把 1,782K 解释为同列同口径是基于表结构的推断；Full Context 两域的原始分项未发布。不同报告轮次时，上游统计器会累计对应尝试的 token。[表 3 与指标定义](https://arxiv.org/html/2606.06090v2#S4.T3) · [作者的 token 说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052)
+
+正式结果在 `runs/mage-full-context-reference-v1/formal/<domain>/mage-metrics/results.csv`（按上游 TSV 格式）和同目录 `task_<id>_token_usage.json`。阶段目录下的 `result-metrics.json`、`result-summary.json` 分别供查看指标明细与汇总。每个域另保留任务 ID、原始模型请求／响应、当轮渲染提示、token 用量、动作与工具观察、逐题提交、终止事件及离线评分。完整历史采用作者示例中的**解析后动作与环境观察**；原始模型输出另存。静态 few-shot、任务给定背景、模型自己在本条链看过的工具结果应分开辨认。分析“已看到却违反”的决策时，请从真实输入定位相关观察，并与当步候选、实际选择或引用对照；仅看到目标编号、整链失败或分数为零，均不能独立证明记忆利用失败。[历史渲染](../full_context/adapters/mage_react.py) · [轨迹与输入验证](../full_context/verification.py)
+
+## 可复核的版本和工程边界
+
+- MAGE 固定 `868e36bd3bdb378250f2f7457af5960193c9598c`，MemoryArena 固定 `6cd9de14b71915e39ac742a20dc33785e14b6aab`，五域任务包固定 `da1a37c8b19280e18627ca01cf368195a5e1d92e`。网页评论单独校验来源代码哈希。商品、旅行数据、检索模型、索引分别校验。公开论文尚未提供其当时使用的全部数据、索引、依赖和编译产物校验值。[源码清单](../deploy/repos.sh) · [任务来源](../deploy/assets/tasks.json) · [购物来源校验](../full_context/adapters/mage_webshop_source.py)
+- Search 使用固定检索模型 `1d8ad4ca9b3dd8059ad90a75d4983776a23d44af`、检索索引 `b3f37f70c33829eb09d04784a54277a31871fd63`。TP=2 只计算 actor 两张卡；hybrid 另需单独获准的 embedding 服务或一张获准的空闲卡。embedding 服务按 `serve_embedding.sh` 设 40,960 tokens、显存利用率 0.92，FAISS 索引驻留 CPU。服务端口、缓存布局、线程数和实际硬件以本次回执为准。[检索模型清单](../deploy/assets/mage-embedding.json) · [索引清单](../deploy/assets/mage-search-index.json) · [启动配置](../deploy/launch.py)
+- 组内以固定摘要的 Docker 基础镜像运行，actor、任务 worker、WebShop 服务使用独立依赖环境。WebShop 服务采用兼容其历史依赖的 Python 3.8.13，actor 使用 Python 3.12；Java、Pyserini、SymPy、FAISS 与其他包版本可在对应锁文件及准备回执核验。HTTP 端口、GPU UUID 分配、请求日志、沙盒和工程验证题均属本地部署差异。完整实现、运行日志及历史权重未披露的部分，不能通过这份设置单独证明与原表逐请求相同。[依赖清单](../deploy/versions/) · [镜像标识](../deploy/base-image.txt) · [代码执行隔离](../deploy/formal_sandbox.py)
+
+### 哪些依赖会进入正式执行
+
+下表按会影响模型生成、候选排序或判分的实际进程列出版本。MAGE 的总依赖表、WebShop 子项目和 MemoryArena 的历史环境文件分属不同安装目标。未在作者清单锁定的包，只能比较约束和本地冻结值。[MAGE 总依赖](https://github.com/Komorebi660/MAGE/blob/868e36b/requirements.txt) · [WebShop 依赖](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/webshop/WebShopEnv/requirements.txt) · [逐依赖核对脚本](../deploy/audit_dependencies.py)
+
+| 实际进程 | 对齐或差异及其影响 |
+|---|---|
+| Actor 与裁判模型服务 | Python 3.12、vLLM 0.20.0 满足论文明确版本。具体构建为 vLLM 0.20.0+cu129、torch 2.11.0+cu129、Transformers 4.57.6、tokenizers 0.22.2。公开论文未锁定对应的 torch/CUDA、词表处理库与数值内核。不同硬件、并行度及内核可能改变采样轨迹。 |
+| 普通评测 worker / 正式代码工具 | Python 3.12，OpenAI SDK 2.41.0、requests 2.32.5、SymPy 1.14.0、ANTLR 4.11.1 均满足 MAGE 的固定值或范围。worker 使用 torch 2.8.0+cpu。MemoryArena 原始 Formal 环境另列 OpenAI SDK 2.15.0、torch 2.10.0，两者与本次取值不同。实际符号解释使用 MAGE 的 SymPy 路径，Python 工具按 1 个 CPU、1 GiB 内存执行。 |
+| Search 检索 worker | Python 3.12、FAISS CPU 1.14.3、NumPy 2.2.6 满足 MAGE 的 FAISS 精确值和 NumPy ≥2.0。Pyserini 1.2.0、Pyjnius 1.7.0、Java 21、datasets 4.4.1 为本地具体选择。MAGE 仅列 Pyserini/datasets 包名，未披露确切构建或同分时的原始候选次序。 |
+| WebShop 服务与客户端 | 检索服务使用 Python 3.8.13、Java 11、Pyserini 0.17.0、NumPy 1.22.4、spaCy 3.4.4、Transformers 4.19.2、torch 1.11.0+cpu，匹配 MAGE WebShop 服务的核心依赖。服务用 Pydantic 1.10.13、requests 2.27.1；MemoryArena 原 Shopping 列出的相应值为 2.5.3、2.31.0，spaCy 为 3.3.0。Shopping 评测客户端单独使用现代 Python 环境。五域输入包与 WebShop 全商品库内容均已核对，具体 Lucene 索引、排序与依赖应结合本次回执解释。 |
+| Travel 数据与评分 | 直接走 MAGE 逐行读取 CSV、原旅客编号映射、改动槽比较。固定 CSV 和实际环境提交决定金标对齐，worker 中 pandas 2.2.3 / NumPy 2.2.6 满足 MemoryArena Travel 的最低约束。 |
+
+四个实际环境的包清单分别保存在 actor、worker、shopping-service 和 shopping-worker 冻结文件。Search 另选 Java 21，WebShop 继续使用 Java 11。[服务冻结](../deploy/versions/actor.txt) · [worker 冻结](../deploy/versions/worker.txt) · [购物服务冻结](../deploy/versions/shopping-service.txt) · [购物客户端冻结](../deploy/versions/shopping-worker.txt) · [Search 补充依赖](../deploy/worker-env.sh) · [原 embedding 启动脚本](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/serve_embedding.sh)

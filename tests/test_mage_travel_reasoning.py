@@ -74,9 +74,10 @@ class TestMageTravelReasoning(unittest.TestCase):
                     ctx.submissions, {"0": "wrong-answer-preserved", "1": "2x"}
                 )
 
-    def test_verdict_columns_share_one_judge_call_and_skip_missing_submissions(self):
-        row = {"questions": ["q"] * 6, "backgrounds": [""] * 6, "answers": ["x"] * 6}
+    def test_pinned_judge_handles_empty_predictions_unavailable_calls_and_cache(self):
+        row = {"questions": ["q"] * 8, "backgrounds": [""] * 8, "answers": ["x"] * 8}
         ctx = Replay([])
+        ctx.base = "http://judge.example.test/v1"
         calls = []
 
         def judge(messages, *, subtask):
@@ -86,19 +87,30 @@ class TestMageTravelReasoning(unittest.TestCase):
                 "0": "CORRECT\nVerdict: INCORRECT because the units differ.",
                 "1": "",
                 "2": "",
+                "3": "INCORRECT",
+                "6": "CORRECT",
             }[subtask]
 
         ctx.judge = judge
-        ctx.forced_zero.add("5")
-        with patch.object(reasoning_mage.reasoning, "row_for", return_value=row):
-            scores = reasoning_mage.score(
-                ctx, "test", {"0": "x", "1": "x", "2": "$x$", "3": ""}, "math"
-            )
-        self.assertEqual(calls, ["0", "1", "2"])
-        self.assertEqual(
-            list(scores["outcomes"].values()), [None, None, None, 0, None, 0]
-        )
-        self.assertEqual(list(scores["mage_outcomes"].values()), [0, 0, 1, 0, None, 0])
+        answers = {"0": "x", "1": "x", "2": "$x$", "3": "", "6": "x", "7": "x"}
+        for kind in ("math", "physics"):
+            with (
+                self.subTest(kind=kind),
+                patch.object(reasoning_mage.reasoning, "row_for", return_value=row),
+            ):
+                calls.clear()
+                scores = reasoning_mage.score(ctx, "test", answers, kind)
+                self.assertEqual(calls, ["0", "1", "2", "3", "6"])
+                self.assertEqual(
+                    list(scores["outcomes"].values()), [0, 0, 1, 0, None, None, 1, 1]
+                )
+                self.assertEqual(
+                    scores["judge_status"]["2"], "judge_unavailable_string_fallback"
+                )
+                self.assertEqual(scores["judge_status"]["7"], "judge_cache_hit")
+                self.assertEqual(scores["answer_pairs"]["3"], ["x", ""])
+                self.assertEqual(scores["answer_pairs"]["5"], ["x", None])
+                self.assertNotIn("mage_outcomes", scores)
 
     def test_python_requires_external_worker(self):
         actions = load_mage_module("math", "math_actions")
@@ -132,15 +144,13 @@ class TestMageTravelReasoning(unittest.TestCase):
         self.assertFalse(any(day["selected_options"] for day in second["plan_json"]))
         second_prompt = next(row for row in ctx.prompts if row[0] == "2")
         self.assertIn(ctx.ends["1"]["mage_react_trace"], second_prompt[1])
+        self.assertIn(row["base_person"]["query"], second_prompt[1])
+        self.assertNotIn(row["base_person"]["query"], second_prompt[2])
         self.assertIn("Coco Bambu", second_prompt[2])
         self.assertIn("restaurant:1:39", second_prompt[2])
         self.assertNotIn("Store", second_prompt[1])
 
-    def test_score_actual_plan_under_both_rules(self):
-        try:
-            from env.env_systems.travel_planner_env import eval as native  # noqa: F401
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"native Travel scorer unavailable: {exc}")
+    def test_upstream_scores_actual_partial_selections_and_preserves_missingness(self):
         base = [{"days": 1, "dinner": "Before", "attraction": "Old Square"}]
         gold = [{"days": 1, "dinner": "After", "attraction": "New Square"}]
         row = {"base_person": {"daily_plans": base}, "answers": [gold, gold, base]}
@@ -154,8 +164,8 @@ class TestMageTravelReasoning(unittest.TestCase):
         ]
         saved = {"1": {"turn_index": 0, "plan_json": plan, "completed": False}}
         ctx = Replay([])
-        ctx.forced_zero.add("3")
         with patch.object(travel_mage, "_rows", return_value={"1": row}):
             result = travel_mage.score(ctx, "1", saved)
-        self.assertEqual(result["outcomes"], {"1": 1, "2": None, "3": 0})
-        self.assertEqual(result["legacy_outcomes"], {"1": 0, "2": None, "3": 0})
+        self.assertEqual(result["outcomes"], {"1": 1, "2": None, "3": None})
+        self.assertEqual(result["answer_pairs"]["1"], [gold, plan])
+        self.assertNotIn("legacy_outcomes", result)

@@ -45,7 +45,7 @@ defaults=SamplingParams()
 actual={k:overrides.get(k,getattr(defaults,k)) for k in expect}
 assert actual==expect,actual
 PY
-"$actor" -m vllm.entrypoints.cli.main serve /model --served-model-name Qwen/Qwen3.6-27B --host 127.0.0.1 --port "$MODEL_PORT" --dtype bfloat16 --tensor-parallel-size "$TP" --data-parallel-size 1 --gpu-memory-utilization 0.94 --max-model-len 131072 --reasoning-parser qwen3 --language-model-only --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser qwen3_coder --generation-config auto >"$prefix-vllm.log" 2>&1 &
+"$actor" -m vllm.entrypoints.cli.main serve /model --served-model-name Qwen/Qwen3.6-27B --host 127.0.0.1 --port "$MODEL_PORT" --dtype bfloat16 --tensor-parallel-size "$TP" --data-parallel-size 1 --gpu-memory-utilization 0.94 --max-model-len 131072 --reasoning-parser qwen3 --language-model-only --enable-prefix-caching --generation-config auto >"$prefix-vllm.log" 2>&1 &
 model_pid=$!
 children+=("$model_pid")
 "$MEMORYARENA_SHOP_SERVICE_PYTHON" /study/deploy/mage_webshop_server.py --port "$SHOP_PORT" >"$prefix-shopping.log" 2>&1 &
@@ -70,14 +70,14 @@ for attempt in range(600):
 else:raise RuntimeError('startup deadline reached')
 cfg=json.loads(Path('/model/generation_config.json').read_bytes())
 defaults={k:cfg[k] for k in ('temperature','top_p','top_k')}
-receipt={'model':'Qwen/Qwen3.6-27B','revision':'6a9e13bd6fc8f0983b9b99948120bc37f49c13e9','dtype':'bfloat16','vllm':'0.20.0+cu129','python':'3.12','tensor_parallel_size':int(os.environ['TP']),'model_window':131072,'max_output_tokens':65536,'reasoning_parser':'qwen3','tool_call_parser':'qwen3_coder','prefix_caching':True,'gpu_memory_utilization':0.94,'generation_config':'auto','model_defaults':defaults}
+receipt={'model':'Qwen/Qwen3.6-27B','revision':'6a9e13bd6fc8f0983b9b99948120bc37f49c13e9','dtype':'bfloat16','vllm':'0.20.0+cu129','python':'3.12','tensor_parallel_size':int(os.environ['TP']),'data_parallel_size':1,'model_window':131072,'max_output_tokens':65536,'reasoning_parser':'qwen3','tool_call_parser':None,'enable_auto_tool_choice':False,'prefix_caching':True,'gpu_memory_utilization':0.94,'generation_config':'auto','model_defaults':defaults}
 receipt['shopping_protocol']='mage-webshop-full-context-v2'
 receipt['shopping_reference_sha256']='15fe22a3991908182fb1b3cd7937fcf39448cbaa24a5422c567fc6ee140d610a'
 receipt['shopping_service_python']=os.environ['MEMORYARENA_SHOP_SERVICE_PYTHON']
 receipt['shopping_worker_python']=os.environ['MEMORYARENA_SHOP_PYTHON']
 import hashlib
 receipt['cpu_readiness_sha256']=hashlib.sha256(Path('/study/protocol/cpu-ready.json').read_bytes()).hexdigest()
-receipt['protocol']='mage-full-context-v3'
+receipt['protocol']='mage-full-context-reference-v1'
 receipt['search_live_sha256']=hashlib.sha256(Path(os.environ['MAGE_SEARCH_LIVE_RECEIPT']).read_bytes()).hexdigest()
 receipt['code_executor']='per-call offline Docker CPU container'
 p=Path(os.environ['MEMORYARENA_SERVICE_RECEIPT'])
@@ -86,7 +86,3 @@ if not p.exists():p.write_text(json.dumps(receipt,indent=2)+'\n')
 PY
 cd /workspace/MAGE
 "$bp" -m full_context.runner sequence --manifest /study/protocol/manifest.json --output "$EXPERIMENT_OUTPUT" >"$prefix-eval.log" 2>&1
-if [[ "${MEMORYARENA_SEARCH_QWEN_RESCORE:-0}" == 1 ]]; then
-    MEMORYARENA_SEARCH_SCORER=qwen "$MEMORYARENA_SEARCH_PYTHON" -m full_context.runner rescore \
-        --manifest /study/protocol/manifest.json --output "$EXPERIMENT_OUTPUT" >"$prefix-rescore.log" 2>&1
-fi

@@ -59,8 +59,8 @@ def run(ctx, chain_id):
         session = env.build_session_id(name, index + 2)
         runtime.prepare_session(session, query_index=query_id, traveler_name=name)
         current = f"Current traveler's requirements\n{query}"
-        # The base is supplied once. It remains visible in subsequent history.
-        instruction = f"{base_info}\n\n{current}" if not previous else current
+        # The public Travel task supplies the same base plan to every traveler.
+        instruction = f"{base_info}\n\n{current}"
         raw, stop, trace = run_subtask(
             ctx,
             instruction=instruction,
@@ -71,7 +71,9 @@ def run(ctx, chain_id):
             examples=examples,
         )
         plan = deepcopy(runtime.env.get_itinerary(session))
-        fragment = f"{instruction}\n{trace}"
+        # The next task supplies the base again, as the public Travel actor does.
+        # Carry every prior traveler's own query and action/observation chain.
+        fragment = f"{current}\n{trace}"
         submission = {
             "turn_index": index,
             "traveler_name": name,
@@ -88,8 +90,6 @@ def run(ctx, chain_id):
 
 
 def score(ctx, chain_id, submissions):
-    from env.env_systems.travel_planner_env import eval as native
-
     mage = load_mage_module("travelplan", "TravelPlanEnv.scoring")
     row = _rows()[chain_id]
     base = row["base_person"]["daily_plans"]
@@ -98,46 +98,16 @@ def score(ctx, chain_id, submissions):
     active = [
         submissions[sid]
         for sid in expected
-        if sid not in ctx.forced_zero and submissions.get(sid) is not None
+        if submissions.get(sid) is not None
     ]
     result = mage.score_travelers(base, answers, active)
-    gt = {(int(chain_id), j + 1): ans for j, ans in enumerate(answers)}
-    outcomes, legacy, details, rates = {}, {}, {}, []
-    for j, (sid, passed) in enumerate(
-        zip(expected, result["sub_successes"], strict=True)
-    ):
-        missing = sid not in ctx.forced_zero and submissions.get(sid) is None
-        forced = sid in ctx.forced_zero
-        actual = {} if forced or missing else submissions[sid]
-        plan = actual.get("plan_json") or None
-        outcomes[sid] = None if missing else int(not forced and passed)
-        legacy[sid] = (
-            None if missing else int(native.check_person_full_pass(answers[j], plan))
-        )
-        slots = native.find_constraint_slots(
-            gt, {int(chain_id): base}, int(chain_id), j + 1
-        )
-        hits = sum(
-            native.check_slot_pass(answers[j], plan, day, slot) for day, slot in slots
-        )
-        if slots and not missing:
-            rates.append(hits / len(slots))
-        details[sid] = {
-            "mage": outcomes[sid],
-            "six_slot": legacy[sid],
-            "native_constraint_slots": len(slots),
-            "native_passed_slots": hits,
-            "selected_options": sum(
-                len(day.get("selected_options", {})) for day in (plan or [])
-            ),
-            "window_skipped": forced,
-        }
+    outcomes = {}
+    for sid, passed in zip(expected, result["sub_successes"], strict=True):
+        outcomes[sid] = None if submissions.get(sid) is None else int(passed)
     return {
         "scorer": "MAGE TravelPlanEnv.score_travelers, changed slots",
         "outcomes": outcomes,
-        "legacy_outcomes": legacy,
-        "details": details,
-        "slot_progress": sum(rates) / len(rates)
-        if rates and None not in legacy.values()
-        else None,
+        # Pinned scorer returns the actual plans it evaluated (including any
+        # partially selected plan). Actor submissions keep the unmodified state.
+        "answer_pairs": dict(zip(expected, result["answer_pairs"], strict=True)),
     }

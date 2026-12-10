@@ -11,13 +11,12 @@ import subprocess
 
 BASE = Path("/study")
 GROUPS = (
-    "tasks", "shop", "search-queries", "formal", "mage-search-index",
+    "tasks", "shop", "formal", "mage-search-index",
     "mage-travel", "mage-embedding", "mage-jdk",
 )
 RANGE_SIZE = 32 * 1024**2
 LARGE_FILE = 128 * 1024**2
 WORKERS = 8
-REFERENCE_SHA256 = "30f47bc2b28652c9a62611cc66713688fb45fd6dae97bff80c14df7fcce304a0"
 
 
 def digest(path, spec):
@@ -128,12 +127,7 @@ def assemble(target, prefix, parts, spec):
 
 def main():
     objects = []
-    references = BASE / "assets/search-runtime/references.jsonl"
-    cached_references = references.is_file() and digest(references, {"sha256": REFERENCE_SHA256})
     for group in GROUPS:
-        if group == "search-queries" and cached_references:
-            print("Reusing the verified 221 BrowseComp scoring references", flush=True)
-            continue
         manifest = BASE / "deploy/assets" / f"{group}.json"
         for spec in json.loads(manifest.read_bytes())["items"]:
             target = BASE / "assets" / group / spec["member"]

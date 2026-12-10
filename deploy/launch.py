@@ -42,7 +42,6 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('indices',help='comma-separated physical actor GPU IDs, e.g. 0,3')
     p.add_argument('--reference-tp4',action='store_true')
-    p.add_argument('--qwen-rescore', action='store_true', help='grade saved Search submissions with local Qwen after evaluation')
     source=p.add_mutually_exclusive_group(required=True)
     source.add_argument('--embedding-gpu', type=int, help='one additional explicitly approved idle GPU')
     source.add_argument('--embedding-url', type=embedding_url, help='an existing authorized loopback service')
@@ -63,12 +62,12 @@ def main():
     run_lock = (root / '.study.lock').open('a')
     try:
         fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        prepared_launch(root, model, lock_root, ids, tp, a.reference_tp4, a.embedding_gpu, a.embedding_url, a.qwen_rescore)
+        prepared_launch(root, model, lock_root, ids, tp, a.reference_tp4, a.embedding_gpu, a.embedding_url)
     finally:
         run_lock.close()
 
 
-def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpu, provided_url, qwen_rescore):
+def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpu, provided_url):
     import fcntl
     for key in ('protocol/manifest.json','envs/actor/.verified','protocol/cpu-ready.json'):
         if not (root/key).is_file():raise RuntimeError(f'missing preparation receipt {key}')
@@ -77,7 +76,7 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         if local.read_bytes() != (root / 'deploy' / source).read_bytes():
             raise RuntimeError('Checkout differs from staged preparation. Invoke the staged deploy/launch.py or use a fresh study directory.')
     readiness=json.loads((root/'protocol/cpu-ready.json').read_text())
-    if readiness.get('protocol') != 'mage-full-context-v3' or not (root/'.public-study-mage-full-context-v3').is_file():
+    if readiness.get('protocol') != 'mage-full-context-reference-v1' or not (root/'.public-study-mage-full-context-v3').is_file():
         raise RuntimeError('Missing v3 five-domain CPU verification; prepare a fresh study directory')
     for rel, digest in readiness['files'].items():
         with (root / rel).open('rb') as source:
@@ -125,11 +124,10 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         name=f'memoryarena-mage-v3-{os.getuid()}'+ref
         cmd=['create','--name',name,'--network','host','--shm-size','16g','--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL','--security-opt','no-new-privileges','--gpus','"device='+','.join(uuids)+'"','-v',f'{root}:/study','-v',f'{root}/repos/MemoryArena:/workspace/MemoryArena:ro','-v',f'{root}/repos/MAGE:/workspace/MAGE:ro','-v',f'{model}:/model:ro','--workdir','/workspace/MAGE']
         env = dict(TP=tp, MODEL_PORT=model_port, SHOP_PORT=shop_port, LAUNCH_ID=now,
-                   EXPERIMENT_OUTPUT='/study/runs/mage-full-context-v3'+ref,
-                   MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-mage-full-context-v3'+ref+'.json',
+                   EXPERIMENT_OUTPUT='/study/runs/mage-full-context-reference-v1'+ref,
+                   MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-mage-full-context-reference-v1'+ref+'.json',
                    MAGE_SEARCH_LIVE_RECEIPT='/study/protocol/mage-search-live'+ref+'.json',
                    MAGE_CODE_SOCKET='/study/'+str(broker_socket.relative_to(root)),
-                   MEMORYARENA_SEARCH_QWEN_RESCORE=int(qwen_rescore),
                    ACTOR_GPU_UUIDS=','.join(uuids[:tp]), VLLM_EMBEDDING_URL=embed_url,
                    MAGE_EMBEDDING_SOURCE='provided-local' if provided_url else 'managed',
                    NVIDIA_VISIBLE_DEVICES=','.join(uuids), USER='runner', LOGNAME='runner')

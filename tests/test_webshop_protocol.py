@@ -6,7 +6,6 @@ import unittest
 
 from full_context.actor_client import Context, ProtocolError
 from full_context.runner import PROTOCOL_VERSION, SHOPPING_PROTOCOL, check_output_protocol
-from full_context.scoring import summarize
 from full_context.traces import atomic
 from full_context.verification import verify_stage
 
@@ -47,7 +46,7 @@ class WebShopProtocolTests(unittest.TestCase):
                 if url.endswith("/tokenize"):
                     return {"count": 2, "tokens": tokens, "max_model_len": 131072}
                 return {
-                    "usage": {"prompt_tokens": 2, "total_tokens": 5},
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
                     "prompt_token_ids": tokens,
                     "choices": [
                         {
@@ -95,22 +94,12 @@ class WebShopProtocolTests(unittest.TestCase):
             gate = json.loads((out / "smoke" / "history-gate.json").read_bytes())
             self.assertEqual(gate["shopping"]["cross_subtask_requests"], 1)
 
-    def test_mage_shopping_metrics_use_passed_subtasks_and_chain_success(self):
-        scores = summarize(
-            "shopping",
-            {"1": ["1"], "2": ["1", "2"]},
-            {"1": {"outcomes": {"1": 1}}, "2": {"outcomes": {"1": 0, "2": 1}}},
-        )
-        self.assertEqual(scores["PS"], 2 / 3)
-        self.assertEqual(scores["PS_aggregation"], "micro_subtasks")
-        self.assertEqual(scores["SR"], 0.5)
-
     def test_legacy_outputs_are_rejected(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             check_output_protocol(root, require_existing=False, manifest_sha256="current")
             (root / "formal").mkdir()
-            with self.assertRaisesRegex(RuntimeError, "missing v3"):
+            with self.assertRaisesRegex(RuntimeError, "missing versioned"):
                 check_output_protocol(root, require_existing=False, manifest_sha256="current")
             atomic(root / "protocol.json", {"shopping_protocol": "old"})
             with self.assertRaisesRegex(RuntimeError, "different experiment"):

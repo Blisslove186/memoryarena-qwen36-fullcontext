@@ -1,15 +1,14 @@
 import gzip
-import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from full_context.actor_client import Context, ProtocolError, WindowExhausted
+from full_context.actor_client import Context, ProtocolError
 from full_context.adapters.mage_react import render_history
-from full_context.runner import rescore_search, run_chain, load
-from full_context.scoring import summarize
+from full_context.runner import upstream_reporting, run_chain, run_domain
+from full_context.scoring import reference_report
 from full_context.traces import atomic
 from full_context.verification import verify_stage
 
@@ -28,7 +27,7 @@ class ProtocolTests(unittest.TestCase):
                     return {"count": 1, "tokens": [42], "max_model_len": 131072}
                 payloads.append(payload)
                 return {
-                    "usage": {"prompt_tokens": 1, "total_tokens": 2},
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
                     "prompt_token_ids": [42],
                     "choices": [{"message": {"content": final, "reasoning": "hidden"}}],
                 }
@@ -48,56 +47,6 @@ class ProtocolTests(unittest.TestCase):
             self.assertNotIn("hidden", payloads[1]["messages"][1]["content"])
             self.assertEqual(payloads[1]["chat_template_kwargs"], {"enable_thinking": False})
             self.assertEqual(payloads[1]["max_completion_tokens"], 65536)
-
-    def test_search_dual_scoring_reuses_primary_attempt_and_submissions(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            folder = root / "formal" / "search" / "7"
-            ids = ["0", "1"]
-            domain = {"catalog": {"7": ids}, "formal": ["7"], "step_limit": 30}
-            manifest = {"domains": {"search": domain}}
-            actor_calls, scores = [], []
-
-            def run(ctx, task_id):
-                actor_calls.append(task_id)
-                for subtask in ids:
-                    ctx.begin(subtask)
-                    ctx.end(subtask, {"answer": f"Exact Answer: answer {subtask}"})
-
-            def score(ctx, task_id, submissions, *, mode="mage-match"):
-                scores.append((mode, submissions))
-                return {"scorer": mode, "outcomes": {"0": 1, "1": int(mode == "mage-match")}}
-
-            def metadata(chain_ids):
-                return {
-                    tid: {sid: {"question": f"question {sid}"} for sid in subids}
-                    for tid, subids in chain_ids.items()
-                }
-
-            search = SimpleNamespace(run=run, score=score, comparison_metadata=metadata)
-            run_chain(search, folder, "7", ids, 30)
-            primary_before = (folder / "result.json").read_bytes()
-            saved_before = (folder / "submissions.json").read_bytes()
-            with patch("full_context.runner.adapter", return_value=search):
-                rescore_search(manifest, "formal", root, "qwen")
-                rescore_search(manifest, "formal", root, "qwen")
-            primary = load(folder / "result.json")
-            secondary = load(folder / "score-qwen.json")
-            self.assertEqual(actor_calls, ["7"])
-            self.assertEqual([mode for mode, _ in scores], ["mage-match", "qwen"])
-            self.assertEqual(scores[0][1], scores[1][1])
-            self.assertEqual(primary["actor_attempt"], secondary["actor_attempt"])
-            self.assertEqual(
-                primary["submissions_sha256"], hashlib.sha256(saved_before).hexdigest()
-            )
-            self.assertEqual(
-                primary["submissions_sha256"], secondary["submissions_sha256"]
-            )
-            self.assertEqual((folder / "result.json").read_bytes(), primary_before)
-            self.assertEqual((folder / "submissions.json").read_bytes(), saved_before)
-            self.assertEqual(secondary["outcomes"], {"0": 1, "1": 0})
-            comparison = load(root / "formal" / "search-comparison.json")
-            self.assertEqual(comparison["summary"]["subtasks"]["disagreement"], 1)
 
     def test_partial_scoring_retains_valid_verdict_and_actor_attempt(self):
         with TemporaryDirectory() as tmp:
@@ -156,7 +105,7 @@ class ProtocolTests(unittest.TestCase):
                     return dict(count=100000, max_model_len=131072, tokens=[3] * 100000)
                 sent.append(body.copy())
                 return dict(
-                    usage=dict(prompt_tokens=100000, total_tokens=100009),
+                    usage=dict(prompt_tokens=100000, completion_tokens=9, total_tokens=100009),
                     prompt_token_ids=[3] * 100000,
                     choices=[
                         dict(
@@ -188,48 +137,55 @@ class ProtocolTests(unittest.TestCase):
                 [sent[-1][k] for k in ("temperature", "top_p", "seed")], [0, 1, 2026]
             )
 
-    def test_overflow_checkpoint_and_same_actor_regrade(self):
+    def test_actor_error_preserves_trace_without_creating_scores(self):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            ids = ["1", "2", "3"]
-            calls = []
+            def run(ctx, tid):
+                ctx.begin("1")
+                ctx.end("1", "visible answer")
+                raise RuntimeError("server rejected request")
+            result = run_chain(SimpleNamespace(run=run), folder, "9", ["1", "2"], 30)
+            self.assertIsNone(result)
+            self.assertFalse((folder / "result.json").exists())
+            self.assertFalse((folder / "submissions.json").exists())
+            self.assertTrue(list(folder.glob("attempt-*/trace.jsonl.gz")))
 
-            def actor(c, tid):
-                calls.append(tid)
-                c.begin("1")
-                c.end("1", "a")
-                c.begin("2")
-                raise WindowExhausted()
+    def test_domain_retries_errors_but_never_repeats_a_scored_wrong_answer(self):
+        ids = {"1": ["0"], "2": ["0"]}
+        calls = dict.fromkeys(ids, 0)
 
-            def score(c, tid, submissions):
-                self.assertEqual(submissions, {"1": "a", "2": None, "3": None})
-                return {"outcomes": {"1": 1, "2": 0, "3": 0}}
+        def run(ctx, tid):
+            calls[tid] += 1
+            ctx.begin("0")
+            if tid == "2" and calls[tid] < 3:
+                raise ConnectionError("service unavailable")
+            ctx.end("0", "submitted")
 
-            module = SimpleNamespace(run=actor, score=score)
-            for _ in range(2):
-                self.assertEqual(
-                    run_chain(module, folder, "9", ids, 30)["window_zero"], ["2", "3"]
-                )
-            run_chain(
-                module, folder, "9", ids, 30, score_only=True, score_name="alternate"
-            )
-            self.assertEqual(calls, ["9"])
-            self.assertEqual(
-                load(folder / "alternate.json")["actor_attempt"],
-                load(folder / "result.json")["actor_attempt"],
-            )
+        module = SimpleNamespace(catalog=lambda: ids, run=run,
+                                 score=lambda *args: {"outcomes": {"0": 0}})
+        with TemporaryDirectory() as tmp, patch("full_context.runner.adapter", return_value=module):
+            domain = {"catalog": ids, "smoke": list(ids), "step_limit": 30}
+            run_domain(domain, "smoke", Path(tmp), "math")
+            run_domain(domain, "smoke", Path(tmp), "math")
+            self.assertEqual(calls, {"1": 1, "2": 3})
 
-    def test_unscored_and_macro(self):
-        cohorts = {"one": ["0"], "two": ["0", "1", "2"]}
+    def test_published_parser_on_complete_and_incomplete_cohort(self):
+        ids = {"1": ["1"], "2": ["1", "2", "3"]}
         data = {
-            "one": {"outcomes": {"0": 1}},
-            "two": {"outcomes": {"0": 0, "1": 0, "2": 0}},
+            tid: {"outcomes": dict(zip(ids[tid], scores)),
+                  "answer_pairs": {i: ["ref", "pred"] for i in ids[tid]},
+                  "actor_usage": {"total_prompt_tokens": 20, "total_completion_tokens": 5}}
+            for tid, scores in (("1", [1]), ("2", [0, 0, 1]))
         }
-        full = summarize("math", cohorts, data)
-        self.assertEqual(full["PS"], 0.25)
-        self.assertEqual(full["macro_PS"], 0.5)
-        del data["two"]
-        partial = summarize("math", cohorts, data)
-        self.assertIsNone(partial["PS"])
-        self.assertIsNone(partial["SR"])
-        self.assertEqual(partial["expected_subtasks"], 4)
+        with TemporaryDirectory() as tmp:
+            for domain in ("math", "shopping"):
+                directory = Path(tmp) / domain
+                full = reference_report(directory, domain, ids, data, *upstream_reporting())
+                self.assertEqual(full["PS"], 0.5)
+                self.assertEqual(full["SR"], 1.0 if domain == "math" else 0.5)
+                self.assertEqual(full["mean_actor_tokens_per_chain"], 25)
+                partial = reference_report(directory, domain, ids, {"1": data["1"]}, *upstream_reporting())
+                self.assertIsNone(partial["SR"])
+                self.assertIsNone(partial["PS"])
+                self.assertEqual(partial["expected_subtasks"], 4)
+                self.assertEqual(partial["scored_subtasks"], 1)

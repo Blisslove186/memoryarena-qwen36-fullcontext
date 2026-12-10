@@ -55,10 +55,13 @@ def verify_stage(manifest, stage, out):
                         current_history = action_chain
                         if body["chat_template_kwargs"] != {"enable_thinking": name != "search"} or "tools" in body:
                             raise RuntimeError(f"invalid {name} generation input in {path}")
+                        if (name == "search" and body.get("stop") != ["\nObservation: "]
+                                or name != "search" and "stop" in body):
+                            raise RuntimeError(f"incorrect MAGE stop setting for {name} in {path}")
                         if previous and previous_sub != e["active_subtask"]:
                             crossed += 1
                         pending = e["input_tokens"]
-                        if body[budget_field] != min(65536, 131072 - pending):
+                        if body[budget_field] != 65536 or "truncate_prompt_tokens" in body:
                             raise RuntimeError("wrong completion budget")
                         previous, previous_sub = messages, e["active_subtask"]
                     if e["kind"] == "actor_response":

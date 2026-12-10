@@ -39,10 +39,6 @@ fi
 grep -Fx 'jdk.incubator.vector@21.0.8' /study/logs/mage-jdk21-modules.txt
 
 source /study/deploy/runtime.sh
-mkdir -p /study/assets/search-runtime
-"$bp" /study/deploy/build_search_references.py --queries /study/assets/search-queries \
-    --tasks /study/assets/tasks/progressive_search/data.jsonl \
-    --output /study/assets/search-runtime/references.jsonl --memoryarena /workspace/MemoryArena
 "$MEMORYARENA_SEARCH_PYTHON" /study/deploy/mage_search_probe.py --cpu --output /study/protocol/mage-search-cpu.json
 # freeze() computes the roster again; runner.artifact compares an existing file as JSON.
 test -s /study/protocol/manifest.json

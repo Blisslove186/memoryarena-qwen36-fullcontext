@@ -2,9 +2,9 @@
 
 import json
 import os
-import re
 import socket
 
+from ..manifest import MODEL
 from . import reasoning
 from .mage_react import baseline_examples, load_mage_module, run_subtask
 
@@ -100,80 +100,99 @@ def run(ctx, chain_id, kind):
         previous.append(fragment)
 
 
-def _strict_verdict(raw):
-    value = reasoning.parse_verdict(raw)
-    if value is None:
-        return None
-    clean = raw.replace("**", "").replace("__", "")
-    # Explicitly repeated verdict lines can carry their own explanations.
-    # Words like "incorrect" in free-form supporting prose are not verdicts.
-    labels = re.findall(
-        r"^\s*(?:verdict\s*:\s*(correct|incorrect)\b|(correct|incorrect)\s*[:—–])",
-        clean,
-        re.I | re.M,
-    )
-    if any(int((a or b).lower() == "correct") != value for a, b in labels):
-        return None
-    return value
+class _JudgeBackend:
+    """Use the logged transport for the pinned environment's judge_answer method."""
+
+    temperature, top_p, seed, enable_thinking = 0, 1, 2026, True
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.llm_name = MODEL
+        self.base_url = ctx.base
+
+    def begin(self, sid):
+        self.sid = sid
+        self.called = False
+        self.unavailable = False
+        self.raw = None
+        self.transport_exception = None
+
+    def run(self, prompt, system_prompt):
+        self.called = True
+        try:
+            self.raw = self.ctx.judge(
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+                subtask=self.sid,
+            )
+        except Exception as exc:
+            # An unexpected client/trace failure must remain retryable. The
+            # pinned environment catches Exception, so propagate after it returns.
+            self.transport_exception = exc
+            raise
+        if self.ctx.last_judge_unavailable:
+            self.unavailable = True
+            raise ConnectionError(
+                "judge transport unavailable; see judge_unavailable trace"
+            )
+        if not isinstance(self.raw, str):
+            self.transport_exception = TypeError("Judge returned non-text response")
+            raise self.transport_exception
+        return self.raw
 
 
 def score(ctx, chain_id, submissions, kind):
     row = reasoning.row_for(kind, chain_id)
     module = reasoning.judge_module(kind)
-    env = module.MathEnvironment if kind == "math" else module.PhysEnvironment
-    backgrounds, primary, reference = [], {}, {}
+    env_class = module.MathEnvironment if kind == "math" else module.PhysEnvironment
+    backend = _JudgeBackend(ctx)
+    env = env_class(judge_llm=backend)
+    backgrounds, outcomes, status, pairs = [], {}, {}, {}
     for index, (question, gold, bg) in enumerate(
         zip(row["questions"], row["answers"], row["backgrounds"], strict=True)
     ):
         sid = str(index)
+        prediction = submissions.get(sid)
+        pairs[sid] = [gold, prediction]
         cleaned = env._strip_latex_preamble(bg)
         if cleaned and cleaned not in backgrounds:
             backgrounds.append(cleaned)
-        if sid in ctx.forced_zero:
-            primary[sid] = reference[sid] = 0
+        if prediction is None:
+            outcomes[sid], status[sid] = None, "missing_submission"
             continue
-        if sid not in submissions:
-            primary[sid] = reference[sid] = None
-            continue
-        answer = submissions[sid]
-        if not answer or not answer.strip():
-            primary[sid] = reference[sid] = 0
-            continue
-        prompt = module.JUDGE_USER_TEMPLATE.format(
+        # The released evaluator calls the judge even on an empty prediction
+        # after an attempted subtask.
+        backend.begin(sid)
+        correct, explanation = env.judge_answer(
             question=question,
-            reference=gold,
-            predicted=answer,
             background="\n\n".join(backgrounds),
+            predicted=prediction,
+            reference=gold,
         )
-        raw = ctx.judge(
-            [
-                {"role": "system", "content": module.JUDGE_SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
-            subtask=sid,
-        )
-        unavailable = getattr(ctx, "last_judge_unavailable", False)
-        primary[sid] = None if unavailable else _strict_verdict(raw)
-        if unavailable:
-            reference[sid] = int(env._simple_verify(gold, answer))
+        if backend.transport_exception is not None:
+            raise backend.transport_exception
+        outcomes[sid] = int(correct)
+        if backend.unavailable:
+            status[sid] = "judge_unavailable_string_fallback"
+        elif backend.called:
+            status[sid] = "judge_response"
         else:
-            normalized = re.sub(r"[^\w\s]", "", raw or "").strip().upper()
-            reference[sid] = int(
-                "CORRECT" in normalized and "INCORRECT" not in normalized
-            )
+            status[sid] = "judge_cache_hit"
         ctx.event(
             "offline_judge_verdict",
             domain=kind,
             subtask=sid,
-            raw=raw,
-            parsed=primary[sid],
-            mage_parsed=reference[sid],
-            parse_status="ok" if primary[sid] is not None else "unscored",
-            fallback=unavailable,
-            fallback_scorer="mage-reference" if unavailable else None,
+            raw=backend.raw,
+            parsed=outcomes[sid],
+            explanation=explanation,
+            status=status[sid],
+            fallback=backend.unavailable,
         )
     return {
-        "scorer": f"mage-{kind}-rubric/qwen3.6-27b-strict-verdict",
-        "outcomes": primary,
-        "mage_outcomes": reference,
+        "scorer": f"MAGE {env_class.__name__}.judge_answer / {MODEL}",
+        "outcomes": outcomes,
+        "judge_status": status,
+        "answer_pairs": pairs,
     }

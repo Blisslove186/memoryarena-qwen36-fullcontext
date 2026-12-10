@@ -144,11 +144,10 @@ def score(ctx, chain_id, submissions):
     outcomes, rewards, pairs = {}, {}, {}
     for i, answer in enumerate(answers, 1):
         sid = str(i)
-        if sid in ctx.forced_zero:
-            reward, prediction = 0.0, ""
-        else:
-            item = submissions[sid]
-            reward, prediction = item["session_reward"], item["session_asin"]
+        item = submissions.get(sid)
+        if item is None:
+            raise ValueError(f"Missing WebShop session result for {chain_id}/{sid}")
+        reward, prediction = item["session_reward"], item["session_asin"]
         if (
             type(reward) not in (float, int)
             or not math.isfinite(reward)
