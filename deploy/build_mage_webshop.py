@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -49,6 +50,37 @@ def full_index_command(upstream_script, interpreter):
                 raise ValueError("Pinned full-index command changed")
             return [str(interpreter), *tokens[1:]]
     raise ValueError("Full-catalog index recipe missing")
+
+
+def index_catalogue(command, engine):
+    """Read the pinned indexer's final counters while streaming its full log."""
+    counts = {}
+    keys = {"indexed", "unindexable", "empty", "skipped", "errors"}
+    with subprocess.Popen(
+        command, cwd=engine, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf8", errors="replace",
+    ) as process:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            match = re.search(r" - (indexed|unindexable|empty|skipped|errors): +([\d,]+)\s*$", line)
+            if match:
+                counts[match[1]] = int(match[2].replace(",", ""))
+        if process.wait():
+            raise subprocess.CalledProcessError(process.returncode, command)
+    if set(counts) != keys:
+        raise RuntimeError(f"Missing final Lucene index counters: {counts}")
+    return counts
+
+
+def check_index_counts(counts, converted):
+    # Upstream Anserini deliberately omits empty documents. The converted input
+    # size must agree with the sum of actual indexed and skipped-empty entries.
+    if (
+        counts["indexed"] <= 1_000_000
+        or any(counts[k] for k in ("unindexable", "skipped", "errors"))
+        or counts["indexed"] + counts["empty"] != converted
+    ):
+        raise RuntimeError(f"Converted WebShop records do not match index counters: {converted}, {counts}")
 
 
 def build():
@@ -110,16 +142,17 @@ def build():
             [str(service), "convert_product_file_format.py"], cwd=engine, check=True
         )
         command = full_index_command(engine / "run_indexing.sh", service)
-        subprocess.run(command, cwd=engine, check=True)
+        counters = index_catalogue(command, engine)
         with (engine / "resources/documents.jsonl").open("rb") as f:
-            documents = sum(1 for _ in f)
-        # Pyserini verifies that the built Lucene reader sees every converted document.
+            converted = sum(1 for _ in f)
+        check_index_counts(counters, converted)
+        # Verify that Pyserini opens the same Lucene commit reported by Anserini.
         check = (
             "import sys; from pyserini.search.lucene import LuceneSearcher; "
-            "s=LuceneSearcher(sys.argv[1]); assert s.num_docs == int(sys.argv[2]) > 1000000"
+            "s=LuceneSearcher(sys.argv[1]); assert s.num_docs == int(sys.argv[2])"
         )
         subprocess.run(
-            [str(service), "-c", check, str(engine / "indexes"), str(documents)],
+            [str(service), "-c", check, str(engine / "indexes"), str(counters["indexed"])],
             check=True,
         )
         index = {
@@ -131,7 +164,9 @@ def build():
             raise RuntimeError("Committed Lucene index not found")
         receipt = {
             "inputs": spec,
-            "documents": documents,
+            "documents": counters["indexed"],
+            "converted_documents": converted,
+            "lucene_counters": counters,
             "index_sha256": index,
             "pyserini_args": command[1:],
             "document_converter": "search_engine/convert_product_file_format.py",
