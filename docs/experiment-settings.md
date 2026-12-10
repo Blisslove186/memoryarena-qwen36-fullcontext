@@ -1,6 +1,6 @@
 # MemoryArena Full Context 实验设置与论文差异
 
-本实验用 **Qwen3.6-27B、文本 ReAct 和链内完整可见历史**评测五个子域。主结果采用 MAGE 的分域判定和汇总程序。本实验保留每域约 10% 的固定样本，每条正式链运行一次（@1），推理服务使用两张 GPU（TP=2）。表 3 是外部参照；下表中的论文数字是已发表结果，本页没有新增跑分。[MAGE 论文 §4.1 与表 3](https://arxiv.org/html/2606.06090v2#S4.T3) · [冻结名单](../protocol/manifest.json)
+本实验用 **Qwen3.6-27B、文本 ReAct 和链内完整可见历史**评测五个子域。主结果采用 MAGE 的分域判定和汇总程序。本实验保留每域约 10% 的固定样本，每条正式链运行一次（@1），同机四卡分别运行 27B actor／裁判（两卡 TP=2）和 8B embedding（两卡 TP=2）。表 3 是外部参照；下表中的论文数字是已发表结果，本页没有新增跑分。[MAGE 论文 §4.1 与表 3](https://arxiv.org/html/2606.06090v2#S4.T3) · [冻结名单](../protocol/manifest.json)
 
 作者确认表 3、表 4 的代码版本为 `868e36b`，并说明各基线共用 BaseAgent、任务角色、全局约束与 ReAct 示例。作者公开的 **WebShop Full Context** 代码给出了逐题交互和完整历史传递的直接依据。Travel、Search、Math、Physics 的独立 Full Context 入口、历史请求与逐链原始记录仍未公开。这四域以同一 BaseAgent 和作者发布的分域工具、示例及评分器重建。[作者对提交版本的说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7252567183) · [作者的 WebShop Full Context 实现](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985)
 
@@ -22,7 +22,7 @@
 | 项目 | 本实验 | 对齐依据和边界 |
 |---|---|---|
 | Actor | `Qwen/Qwen3.6-27B`，BF16，权重固定为 `6a9e13bd6fc8f0983b9b99948120bc37f49c13e9`，无适配器 | 论文确认模型名；历史权重、tokenizer、chat template 与生成配置的精确快照未披露 |
-| 服务 | Python 3.12、vLLM 0.20.0（本地构建标识 `+cu129`）、TP=2、DP=1、总窗口 131,072、显存利用率 0.94、`qwen3` reasoning parser、prefix caching、language-model-only | 论文使用 A100、Python 3.12、vLLM 0.20.0；公开服务脚本示例 TP=4。本次拟用双卡均报告为 NVIDIA GeForce RTX 4090，每张 49,140 MiB；实际分配以启动回执为准 |
+| Actor 服务 | Python 3.12、vLLM 0.20.0（本地构建标识 `+cu129`）、TP=2、DP=1、总窗口 131,072、显存利用率 0.94、`qwen3` reasoning parser、prefix caching、language-model-only | 论文使用 A100、Python 3.12、vLLM 0.20.0；公开服务脚本示例 TP=4。本次 actor 使用两张 NVIDIA GeForce RTX 4090，实际分配以启动回执为准 |
 | Actor 采样 | 不发 `temperature`、`top_p`、`top_k`、请求级 seed。服务使用 `generation-config=auto`，启动时校验固定权重的默认 1.0 / 0.95 / 20 | 与公开后端省略未指定字段一致。解码有随机性，历史每个请求的生效采样值未单独核实 |
 | 输入与输出 | system 消息为 `You are a helpful assistant.`，user 消息为 BaseAgent 渲染的完整文本。工具通过文本动作执行。每次请求固定 `max_completion_tokens=65536`，含本轮模型思考和可见输出 | 复用共享后端的请求上限。模板输入超过 65,536 tokens 时，请求的输入和输出预算之和可能超过 131,072；保留服务器返回，不删旧记录、不自行缩小预算 |
 | Thinking | 五域每次动作请求均开启 `enable_thinking=true`。包括 Search 在内，开启时遵循上游客户端逻辑，省略 `stop` 字段。下一轮只回填可见动作（含显式 `Think`、`Finish`）及环境观察；内部 reasoning 单独存档，不参与后续提示 | Search 每轮开启是本实验的选择。公开的 `SearchMAGEAgent` 为方法组动作显式设为 `False`，表 3 的 Search Full Context 开关未披露。客户端优先读取服务分离的 reasoning，必要时沿用上游内联思考块处理 |
@@ -54,7 +54,7 @@
 
 每链 token 消耗累计该链各轮真实 actor 输入与输出，包含每次重新送入模型的历史和服务计入生成的 reasoning。一次请求占用的窗口、累计消耗和离线裁判用量是三个不同量。论文表 3 的 Shopping、Travel、Search Full Context 分别报告每链 1,528K、3,211K、6,045K tokens，Math/Physics 合列为 1,782K。作者明确解释的是 MAGE 方法行的 1,195K 为两个域各自每链均值之和；把 1,782K 解释为同列同口径是基于表结构的推断；Full Context 两域的原始分项未发布。不同报告轮次时，上游统计器会累计对应尝试的 token。[表 3 与指标定义](https://arxiv.org/html/2606.06090v2#S4.T3) · [作者的 token 说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052)
 
-正式结果在 `$STUDY_ROOT/runs/mage-full-context-reference-v5/formal/<domain>/mage-metrics/results.csv`（按上游 TSV 格式）和同目录 `task_<id>_token_usage.json`。阶段目录下的 `result-metrics.json`、`result-summary.json` 分别供查看指标明细与汇总。每个域另保留任务 ID、原始模型请求／响应、当轮渲染提示、token 用量、动作与工具观察、逐题提交、终止事件及离线评分。完整历史采用作者示例中的**解析后动作与环境观察**；原始模型输出另存。静态 few-shot、任务给定背景、模型自己在本条链看过的工具结果应分开辨认。分析“已看到却违反”的决策时，请从真实输入定位相关观察，并与当步候选、实际选择或引用对照；仅看到目标编号、整链失败或分数为零，均不能独立证明记忆利用失败。[历史渲染](../full_context/adapters/mage_react.py) · [轨迹与输入验证](../full_context/verification.py)
+正式结果在 `$STUDY_ROOT/runs/mage-full-context-reference-v5-embedtp2/formal/<domain>/mage-metrics/results.csv`（按上游 TSV 格式）和同目录 `task_<id>_token_usage.json`。阶段目录下的 `result-metrics.json`、`result-summary.json` 分别供查看指标明细与汇总。每个域另保留任务 ID、原始模型请求／响应、当轮渲染提示、token 用量、动作与工具观察、逐题提交、终止事件及离线评分。完整历史采用作者示例中的**解析后动作与环境观察**；原始模型输出另存。静态 few-shot、任务给定背景、模型自己在本条链看过的工具结果应分开辨认。分析“已看到却违反”的决策时，请从真实输入定位相关观察，并与当步候选、实际选择或引用对照；仅看到目标编号、整链失败或分数为零，均不能独立证明记忆利用失败。[历史渲染](../full_context/adapters/mage_react.py) · [轨迹与输入验证](../full_context/verification.py)
 
 `mage-full-context-reference-v5` 使用独立的结果目录。阶段级购物暴露报告位于 `<stage>/shopping/webshop-exposure.json`，逐链明细位于 `<stage>/shopping/<id>/webshop-exposure.json`。新旧数据可根据协议回执区分。[v4 完整代码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/bc097f4af62471d8d65f3df8260c6e9dbc2a6af1)
 
@@ -67,7 +67,7 @@
 ## 可复核的版本和工程边界
 
 - MAGE 固定 `868e36bd3bdb378250f2f7457af5960193c9598c`，MemoryArena 固定 `6cd9de14b71915e39ac742a20dc33785e14b6aab`，五域任务包固定 `da1a37c8b19280e18627ca01cf368195a5e1d92e`。网页评论单独校验来源代码哈希。商品、旅行数据、检索模型、索引分别校验。公开论文尚未提供其当时使用的全部数据、索引、依赖和编译产物校验值。[源码清单](../deploy/repos.sh) · [任务来源](../deploy/assets/tasks.json) · [购物来源校验](../full_context/adapters/mage_webshop_source.py)
-- Search 使用固定检索模型 `1d8ad4ca9b3dd8059ad90a75d4983776a23d44af`、检索索引 `b3f37f70c33829eb09d04784a54277a31871fd63`。TP=2 只计算 actor 两张卡；hybrid 另需单独获准的 embedding 服务或一张获准的空闲卡。embedding 服务按 `serve_embedding.sh` 设 40,960 tokens、显存利用率 0.92，FAISS 索引驻留 CPU。服务端口、缓存布局、线程数和实际硬件以本次回执为准。[检索模型清单](../deploy/assets/mage-embedding.json) · [索引清单](../deploy/assets/mage-search-index.json) · [启动配置](../deploy/launch.py)
+- Search 使用固定检索模型 `1d8ad4ca9b3dd8059ad90a75d4983776a23d44af` 和索引 `b3f37f70c33829eb09d04784a54277a31871fd63`。本次将 8B embedding 部署在 actor 同机的另两张卡（TP=2），同一条查询由两张卡共同计算。保留 40,960-token 窗口、显存利用率 0.92、末 token 池化、归一化和 4,096 维输出。相对上游单卡 embedding 服务，这项改动改变了浮点计算的并行方式，不能保证逐位相同。启动后用真实查询核验向量和混合检索，文档向量继续使用固定 FAISS 索引。每次启动保存服务回执和物理卡分配。[检索模型清单](../deploy/assets/mage-embedding.json) · [索引清单](../deploy/assets/mage-search-index.json) · [启动配置](../deploy/launch.py)
 - 组内以固定摘要的 Docker 基础镜像运行，actor、任务 worker、WebShop 服务使用独立依赖环境。WebShop 服务采用兼容其历史依赖的 Python 3.8.13，actor 使用 Python 3.12；Java、Pyserini、SymPy、FAISS 与其他包版本可在对应锁文件及准备回执核验。HTTP 端口、GPU UUID 分配、请求日志、沙盒和工程验证题均属本地部署差异。完整实现、运行日志及历史权重未披露的部分，不能通过这份设置单独证明与原表逐请求相同。[依赖清单](../deploy/versions/) · [镜像标识](../deploy/base-image.txt) · [代码执行隔离](../deploy/formal_sandbox.py)
 
 ### 哪些依赖会进入正式执行

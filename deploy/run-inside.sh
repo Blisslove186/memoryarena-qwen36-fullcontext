@@ -8,27 +8,37 @@ children=()
 cleanup_services() {
     if (( ${#children[@]} )); then
         kill "${children[@]}" 2>/dev/null || true
+        for _ in {1..5}; do
+            kill -0 "${children[@]}" 2>/dev/null || break
+            sleep 1
+        done
+        kill -KILL "${children[@]}" 2>/dev/null || true
         wait "${children[@]}" 2>/dev/null || true
     fi
 }
 trap cleanup_services EXIT
 trap 'exit 143' TERM INT
-export CUDA_VISIBLE_DEVICES="${ACTOR_GPU_UUIDS:?}"
+# Host inventory and locks are already verified. CPU workers keep an empty mask.
+export CUDA_VISIBLE_DEVICES='' VLLM_HOST_IP=127.0.0.1
 if [[ "$MAGE_EMBEDDING_SOURCE" == managed ]]; then
-    CUDA_VISIBLE_DEVICES="${EMBED_GPU_UUID:?}" "$actor" -m vllm.entrypoints.cli.main serve /study/assets/mage-embedding \
+    CUDA_VISIBLE_DEVICES="${EMBED_GPU_UUIDS:?}" "$actor" -c 'import os,torch; assert torch.cuda.device_count() == int(os.environ["EMBED_TP"])'
+    CUDA_VISIBLE_DEVICES="$EMBED_GPU_UUIDS" "$actor" -m vllm.entrypoints.cli.main serve /study/assets/mage-embedding \
         --served-model-name Qwen/Qwen3-Embedding-8B --host 127.0.0.1 --port "${EMBED_PORT:?}" \
+        --tensor-parallel-size "${EMBED_TP:?}" --data-parallel-size 1 \
         --gpu-memory-utilization 0.92 --max-model-len 40960 >"$prefix-embedding.log" 2>&1 &
     embed_pid=$!
     children+=("$embed_pid")
+    ready=false
     for i in $(seq 1 600); do
         kill -0 "$embed_pid" || { tail -60 "$prefix-embedding.log"; exit 1; }
-        if curl --noproxy '*' -fsS --max-time 4 "${VLLM_EMBEDDING_URL%/embeddings}/models" >/dev/null; then break; fi
+        if curl --noproxy '*' -fsS --max-time 4 "${VLLM_EMBEDDING_URL%/embeddings}/models" >/dev/null; then ready=true; break; fi
         sleep 3
     done
+    if ! "$ready"; then echo 'Embedding service startup deadline reached' >&2; exit 1; fi
 fi
 # Only this bounded qualification makes live Search calls before the actor sequence starts.
 timeout 10m "$MEMORYARENA_SEARCH_PYTHON" /study/deploy/mage_search_probe.py --live --output "$MAGE_SEARCH_LIVE_RECEIPT" >"$prefix-search-probe.log" 2>&1
-"$actor" - <<'PY'
+CUDA_VISIBLE_DEVICES="${ACTOR_GPU_UUIDS:?}" "$actor" - <<'PY'
 import importlib.metadata as md,json,os,sys,torch
 from pathlib import Path
 assert sys.version_info[:2]==(3,12)
@@ -45,20 +55,19 @@ defaults=SamplingParams()
 actual={k:overrides.get(k,getattr(defaults,k)) for k in expect}
 assert actual==expect,actual
 PY
-"$actor" -m vllm.entrypoints.cli.main serve /model --served-model-name Qwen/Qwen3.6-27B --host 127.0.0.1 --port "$MODEL_PORT" --dtype bfloat16 --tensor-parallel-size "$TP" --data-parallel-size 1 --gpu-memory-utilization 0.94 --max-model-len 131072 --reasoning-parser qwen3 --language-model-only --enable-prefix-caching --generation-config auto >"$prefix-vllm.log" 2>&1 &
+CUDA_VISIBLE_DEVICES="$ACTOR_GPU_UUIDS" "$actor" -m vllm.entrypoints.cli.main serve /model --served-model-name Qwen/Qwen3.6-27B --host 127.0.0.1 --port "$MODEL_PORT" --dtype bfloat16 --tensor-parallel-size "$TP" --data-parallel-size 1 --gpu-memory-utilization 0.94 --max-model-len 131072 --reasoning-parser qwen3 --language-model-only --enable-prefix-caching --generation-config auto >"$prefix-vllm.log" 2>&1 &
 model_pid=$!
 children+=("$model_pid")
 "$MEMORYARENA_SHOP_SERVICE_PYTHON" /study/deploy/mage_webshop_server.py --port "$SHOP_PORT" >"$prefix-shopping.log" 2>&1 &
 shopping_pid=$!
 children+=("$shopping_pid")
-"$bp" - "$model_pid" "$shopping_pid" "$prefix-vllm.log" <<'PY'
+"$bp" - "${children[@]}" <<'PY'
 import json,sys,time,os,urllib.request
 from pathlib import Path
 from importlib import metadata
 from urllib.request import urlopen
-log=Path(sys.argv[3])
 for attempt in range(600):
-    for pid in sys.argv[1:3]:os.kill(int(pid),0)
+    for pid in sys.argv[1:]:os.kill(int(pid),0)
     try:
         base=os.environ['ACTOR_BASE_URL']
         models=json.load(urlopen(base+'/models',timeout=4))
@@ -78,6 +87,10 @@ receipt['shopping_worker_python']=os.environ['MEMORYARENA_SHOP_PYTHON']
 import hashlib
 receipt['cpu_readiness_sha256']=hashlib.sha256(Path('/study/protocol/cpu-ready.json').read_bytes()).hexdigest()
 receipt['protocol']='mage-full-context-reference-v5'
+if os.environ.get('EMBED_TP') == '2':
+    receipt['embedding'] = {'model': 'Qwen/Qwen3-Embedding-8B', 'revision': '1d8ad4ca9b3dd8059ad90a75d4983776a23d44af',
+                            'tensor_parallel_size': 2, 'data_parallel_size': 1, 'runner': 'pooling',
+                            'max_model_len': 40960, 'gpu_memory_utilization': 0.92, 'bind_host': '127.0.0.1'}
 receipt['search_live_sha256']=hashlib.sha256(Path(os.environ['MAGE_SEARCH_LIVE_RECEIPT']).read_bytes()).hexdigest()
 receipt['code_executor']='per-call offline Docker CPU container'
 p=Path(os.environ['MEMORYARENA_SERVICE_RECEIPT'])
@@ -85,4 +98,19 @@ if p.exists() and json.loads(p.read_bytes())!=receipt:raise RuntimeError('immuta
 if not p.exists():p.write_text(json.dumps(receipt,indent=2)+'\n')
 PY
 cd /workspace/MAGE
-"$bp" -m full_context.runner sequence --manifest /study/protocol/manifest.json --output "$EXPERIMENT_OUTPUT" >"$prefix-eval.log" 2>&1
+services=("${children[@]}")
+"$bp" -m full_context.runner sequence --manifest /study/protocol/manifest.json --output "$EXPERIMENT_OUTPUT" >"$prefix-eval.log" 2>&1 &
+eval_pid=$!
+children+=("$eval_pid")
+# The sequence may retry HTTP errors. If a managed local service disappears,
+# stop this container's evaluation and let the host supervisor release its locks.
+while kill -0 "$eval_pid" 2>/dev/null; do
+    for pid in "${services[@]}"; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo 'A managed service exited during evaluation' >&2
+            exit 1
+        fi
+    done
+    sleep 2
+done
+wait "$eval_pid"

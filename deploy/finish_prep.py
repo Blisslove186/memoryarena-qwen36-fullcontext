@@ -24,6 +24,8 @@ INPUTS = [
     'deploy/search-python.sh', 'deploy/travel_probe.py', 'deploy/worker-env.sh', 'deploy/prepare-inside.sh',
     'deploy/assets.py', 'deploy/prepare.sh', 'deploy/worker-python.sh',
     'deploy/assets/mage-jdk.json', 'logs/mage-jdk21-modules.txt',
+    'deploy/check_embedding_config.py', 'logs/embedding-config-probe.json',
+    'deploy/handoff_appworld.py', 'deploy/handoff_collection.py',
     'envs/mage-jdk21/bin/java', 'envs/mage-jdk21/lib/modules',
     'envs/mage-jdk21/lib/server/libjvm.so', 'envs/mage-jdk21/release',
     'logs/shop-legacy-freeze.txt', 'deploy/shop-legacy-python.sh',
@@ -89,7 +91,8 @@ def main():
     required = {'test_protocol', 'test_reasoning_search', 'test_gpu_supervisor', 'test_shopping_travel',
                 'test_search_comparison', 'test_shopping_reference', 'test_webshop_protocol',
                 'test_mage_backend_parity', 'test_search_mage', 'test_mage_travel_reasoning', 'test_formal_sandbox',
-                'test_model_actions', 'test_retry_policy', 'test_webshop_exposure'}
+                'test_model_actions', 'test_retry_policy', 'test_webshop_exposure',
+                'test_four_gpu_launch', 'test_handoff'}
     verified(required <= set(tests) and set(tests) == {p.stem for p in (BASE/'code/tests').glob('test_*.py')}
              and all(re.search(r'Ran [1-9]\d* tests? in ', body) and re.search(r'^OK$', body, flags=re.M)
                      for body in tests.values()), 'integration tests failed, skipped or absent')
@@ -119,10 +122,25 @@ def main():
     shards = sorted(set(mapped.values()))
     verified(len(shards) == 15 and all((model / shard).stat().st_size for shard in shards), 'missing model shards')
     verified(Path(service).is_file(), 'missing selected service executable')
+    embedding = record('logs/embedding-config-probe.json')
+    spec = record('deploy/assets/mage-embedding.json')
+    verified(embedding['revision'] == spec['revision'] and embedding['tensor_parallel_size'] == 2
+             and embedding['runner'] == 'pooling' and embedding['gpu_engine_started'] is False,
+             'missing local embedding CPU verification')
+    files = {path: file_digest(BASE / path) for path in checks}
+    for item in spec['items']:
+        rel = 'assets/mage-embedding/' + item['member']
+        if 'sha256' in item:
+            verified(files[rel] == item['sha256'], 'embedding weight digest mismatch: ' + rel)
+        else:
+            raw = (BASE / rel).read_bytes()
+            verified(hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw).hexdigest() == item['git_oid'],
+                     'embedding Git object mismatch: ' + rel)
     receipt = {
         'scope': 'prepared and CPU verified; requires live smoke with idle GPUs',
         'protocol': 'mage-full-context-reference-v5',
-        'files': {path: file_digest(BASE / path) for path in checks},
+        'files': files,
+        'local_embedding_tp2': embedding,
         'shopping_protocol': 'mage-webshop-full-context-v2',
         'model_shards': shards,
         'shopping_worker_python': shop_worker,

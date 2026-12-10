@@ -1,4 +1,4 @@
-"""Launch only on an explicitly named idle pair. Does not queue or preempt."""
+"""Launch on explicitly named, rechecked idle devices. Does not queue or preempt."""
 import argparse,datetime,hashlib,json,os,re,signal,socket,subprocess,sys,time
 from contextlib import ExitStack
 from pathlib import Path
@@ -16,16 +16,32 @@ def directory(variable):
 def port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0));return sock.getsockname()[1]
-def select(indices):
-    snap=inventory_snapshot(details=False)
+
+
+class ResourcesBusy(RuntimeError):
+    """A pre-start reservation conflict. The handoff may recheck later."""
+
+
+def lock_now(file):
+    import fcntl
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise ResourcesBusy(f"Reservation already held: {file.name}") from exc
+
+
+def select(indices, ignore_container_id=None):
+    snap=inventory_snapshot(details=False, ignore_container_id=ignore_container_id)
     if snap['warnings'] or snap['allocation']['status'] not in ('absent','inactive'):
         raise RuntimeError('group scheduler or inventory prevents ad-hoc use')
     by_index={int(g['index']):g for g in snap['gpus']}
     out=[by_index[i] for i in indices]
     for g in out:
         bound = any(note in g['reason'] for note in ('已有容器可见此卡', 'GPU 设备已映射到容器'))
+        if g.get('state') == 'unknown':
+            raise RuntimeError(f"Cannot verify card {g['index']}")
         if bound or not g['idle'] or g['compute_processes'] or g['memory_used']>64:
-            raise RuntimeError(f"card {g['index']} unavailable")
+            raise ResourcesBusy(f"card {g['index']} unavailable")
     return out
 def embedding_url(value):
     from urllib.parse import urlsplit
@@ -37,19 +53,36 @@ def embedding_url(value):
     return value
 
 
-def main():
-    import fcntl
+def arguments(argv=None):
+    def indices(value):
+        if not re.fullmatch(r'[0-9]+(?:,[0-9]+)*', value):
+            raise argparse.ArgumentTypeError('expected comma-separated nonnegative physical GPU IDs')
+        return [int(index) for index in value.split(',')]
+
     p=argparse.ArgumentParser()
-    p.add_argument('indices',help='comma-separated physical actor GPU IDs, e.g. 0,3')
+    p.add_argument('indices',type=indices,help='comma-separated physical actor GPU IDs, e.g. 0,3')
     p.add_argument('--reference-tp4',action='store_true')
     source=p.add_mutually_exclusive_group(required=True)
     source.add_argument('--embedding-gpu', type=int, help='one additional explicitly approved idle GPU')
+    source.add_argument('--embedding-gpus', type=indices, help='two additional explicitly approved GPUs for one TP2 embedding service, e.g. 4,6')
     source.add_argument('--embedding-url', type=embedding_url, help='an existing authorized loopback service')
-    a=p.parse_args()
-    ids=[int(x) for x in a.indices.split(',')];tp=4 if a.reference_tp4 else 2
-    if len(set(ids))!=tp or len(ids)!=tp or min(ids)<0:p.error('distinct nonnegative card count must match TP')
-    if a.embedding_gpu is not None and (a.embedding_gpu < 0 or a.embedding_gpu in ids):
-        p.error('embedding GPU must be a distinct nonnegative card ID')
+    a=p.parse_args(argv)
+    a.tp = 4 if a.reference_tp4 else 2
+    if len(a.indices) != a.tp:
+        p.error('actor card count must match TP')
+    if a.embedding_gpus is not None and (len(a.embedding_gpus) != 2 or a.reference_tp4):
+        p.error('--embedding-gpus requires two actor and two embedding cards')
+    if a.embedding_gpu is not None:
+        a.embedding_gpus = [a.embedding_gpu]
+    a.embedding_gpus = a.embedding_gpus or []
+    selected = a.indices + a.embedding_gpus
+    if len(set(selected)) != len(selected) or min(selected) < 0:
+        p.error('actor and embedding cards must all be distinct and nonnegative')
+    return a
+
+
+def main():
+    a = arguments()
     root = directory('STUDY_ROOT')
     model = directory('MODEL_DIR')
     configured = os.getenv('GPU_LOCK_DIR')
@@ -61,14 +94,18 @@ def main():
     os.umask(0o077)
     run_lock = (root / '.study.lock').open('a')
     try:
-        fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        prepared_launch(root, model, lock_root, ids, tp, a.reference_tp4, a.embedding_gpu, a.embedding_url)
+        lock_now(run_lock)
+        prepared_launch(root, model, lock_root, a.indices, a.tp, a.reference_tp4, a.embedding_gpus, a.embedding_url)
     finally:
         run_lock.close()
 
 
-def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpu, provided_url):
-    import fcntl
+def require_same_devices(selected, expected):
+    if expected is not None and selected != expected:
+        raise RuntimeError('Physical GPU UUIDs differ from the approved mapping; check the handoff')
+
+
+def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpus, provided_url):
     for key in ('protocol/manifest.json','envs/actor/.verified','protocol/cpu-ready.json'):
         if not (root/key).is_file():raise RuntimeError(f'missing preparation receipt {key}')
     for source in ('launch.py', 'inventory.py', 'check_weights.py', 'model-files.json'):
@@ -96,13 +133,16 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
     if docker('image', 'inspect', '--format', '{{.Id}}', image) != image:
         raise RuntimeError('The prepared Docker image is unavailable')
     with ExitStack() as stack:
-        selected_ids = ids + ([embedding_gpu] if embedding_gpu is not None else [])
+        selected_ids = ids + embedding_gpus
         cards=select(selected_ids);uuids=[g['uuid'] for g in cards]
+        handoff = os.environ.get('MEMORYARENA_EXPECTED_GPU_UUIDS')
+        expected = handoff.split(',') if handoff is not None else None
+        require_same_devices(uuids, expected)
         for uid in sorted(uuids):
             f=stack.enter_context((lock_root/uid).open('a'))
-            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            lock_now(f)
         time.sleep(3)
-        if [g['uuid'] for g in select(selected_ids)]!=uuids:raise RuntimeError('GPU selection changed')
+        require_same_devices([g['uuid'] for g in select(selected_ids)], uuids)
         now=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         from urllib.parse import urlsplit
         from formal_sandbox import broker
@@ -117,10 +157,9 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         model_port, shop_port = next_port(), next_port()
         embed_port = None if provided_url else next_port()
         embed_url = provided_url or f"http://127.0.0.1:{embed_port}/v1/embeddings"
-        ref='-tp4' if reference_tp4 else ''
+        ref='-embedtp2' if len(embedding_gpus) == 2 else ('-tp4' if reference_tp4 else '')
         hardware = dict(image=image, actor_cards=cards[:tp], tp=tp, model_port=model_port, shop_port=shop_port,
-                        embedding_cards=cards[tp:], embedding_url=embed_url)
-        with (root/'logs'/f'{now}-hardware.json').open('x') as log: json.dump(hardware,log,indent=2)
+                        embedding_cards=cards[tp:], embedding_url=embed_url, embedding_tp=len(embedding_gpus) or None)
         name=f'memoryarena-mage-v3-{os.getuid()}'+ref
         cmd=['create','--name',name,'--network','host','--shm-size','16g','--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL','--security-opt','no-new-privileges','--gpus','"device='+','.join(uuids)+'"','-v',f'{root}:/study','-v',f'{root}/repos/MemoryArena:/workspace/MemoryArena:ro','-v',f'{root}/repos/MAGE:/workspace/MAGE:ro','-v',f'{model}:/model:ro','--workdir','/workspace/MAGE']
         env = dict(TP=tp, MODEL_PORT=model_port, SHOP_PORT=shop_port, LAUNCH_ID=now,
@@ -131,12 +170,20 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
                    ACTOR_GPU_UUIDS=','.join(uuids[:tp]), VLLM_EMBEDDING_URL=embed_url,
                    MAGE_EMBEDDING_SOURCE='provided-local' if provided_url else 'managed',
                    NVIDIA_VISIBLE_DEVICES=','.join(uuids), USER='runner', LOGNAME='runner')
-        if embedding_gpu is not None:
-            env.update(EMBED_GPU_UUID=uuids[tp], EMBED_PORT=embed_port)
+        if embedding_gpus:
+            env.update(EMBED_GPU_UUIDS=','.join(uuids[tp:]), EMBED_TP=len(embedding_gpus), EMBED_PORT=embed_port)
         for k,v in env.items():cmd+=['-e',f'{k}={v}']
         label=f'org.memoryarena.fullcontext.launch={now}'
         commands = cmd + ['--label', label, '--entrypoint', 'bash', image, '/study/deploy/run-inside.sh']
-        supervise(commands, label, uuids)
+        def check_before_start(cid):
+            # inventory includes created containers. Ignore exactly the immutable
+            # ID of this not-yet-started container and account for every other one.
+            require_same_devices([g['uuid'] for g in select(selected_ids, ignore_container_id=cid)], uuids)
+            # The handoff treats this receipt as a launch commitment. A busy
+            # device discovered while docker create was in progress may be retried.
+            with (root/'logs'/f'{now}-hardware.json').open('x') as log:
+                json.dump(hardware,log,indent=2)
+        supervise(commands, label, uuids, before_start=check_before_start)
 
 
 def docker(*args, timeout=20):
@@ -193,7 +240,7 @@ def cleanup_owned(label, cid, may_be_running):
             delay = min(10, delay * 2)
 
 
-def supervise(create_command, label, uuids, poll_seconds=8):
+def supervise(create_command, label, uuids, poll_seconds=8, before_start=None):
     """Create before start so every possibly running process has a known immutable ID."""
     cid = None
     may_be_running = False
@@ -217,6 +264,9 @@ def supervise(create_command, label, uuids, poll_seconds=8):
                 raise RuntimeError('Docker create did not return a full container ID')
             cid = created
             check_signal()
+            if before_start is not None:
+                before_start(cid)  # Docker create is CPU-only; recheck before any GPU workload starts.
+                check_signal()
             may_be_running = True  # A transport error after start was sent can hide a successful start.
             docker('start', cid, timeout=120)
             while True:
@@ -242,4 +292,8 @@ def supervise(create_command, label, uuids, poll_seconds=8):
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except ResourcesBusy as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(75)

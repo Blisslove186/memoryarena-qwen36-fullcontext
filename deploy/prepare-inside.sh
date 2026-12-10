@@ -48,6 +48,7 @@ test -s /study/protocol/manifest.json
 bash /study/deploy/check-shopping.sh
 
 /study/envs/actor/bin/python /study/deploy/check_model_config.py > /study/logs/model-config-probe.txt
+/study/envs/actor/bin/python /study/deploy/check_embedding_config.py
 
 "$bp" /study/deploy/audit_dependencies.py --shopping-service-python /study/deploy/shop-legacy-python.sh
 
