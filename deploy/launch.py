@@ -58,8 +58,15 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4):
         if local.read_bytes() != (root / 'deploy' / source).read_bytes():
             raise RuntimeError('Checkout differs from staged preparation. Invoke the staged deploy/launch.py or use a fresh study directory.')
     readiness=json.loads((root/'protocol/cpu-ready.json').read_text())
-    for rel,digest in readiness['files'].items():
-        if hashlib.sha256((root/rel).read_bytes()).hexdigest()!=digest:raise RuntimeError(f'preparation inputs changed: {rel}')
+    if readiness.get('shopping_protocol') != 'mage-webshop-full-context-v2':
+        raise RuntimeError('Missing MAGE Shopping CPU verification; prepare a fresh study directory')
+    for rel, digest in readiness['files'].items():
+        with (root / rel).open('rb') as source:
+            h = hashlib.sha256()
+            for block in iter(lambda: source.read(8 * 1024**2), b''):
+                h.update(block)
+        if h.hexdigest() != digest:
+            raise RuntimeError(f'preparation inputs changed: {rel}')
     record = json.loads((root / 'protocol/model-verified.json').read_bytes())
     spec = json.loads(SPEC.read_bytes())
     if record['revision'] != spec['revision']:
@@ -82,9 +89,9 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4):
         while shop_port==model_port:shop_port=port()
         ref='-tp4' if reference_tp4 else ''
         with (root/'logs'/f'{now}-hardware.json').open('x') as log:json.dump({'image':image,'cards':cards,'tp':tp,'model_port':model_port,'shop_port':shop_port},log,indent=2)
-        name=f'memoryarena-fc-{os.getuid()}'+ref
+        name=f'memoryarena-mage-webshop-v2-{os.getuid()}'+ref
         cmd=['create','--name',name,'--network','host','--shm-size','16g','--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL','--security-opt','no-new-privileges','--gpus','"device='+','.join(uuids)+'"','-v',f'{root}:/study','-v',f'{root}/repos/MemoryArena:/workspace/MemoryArena:ro','-v',f'{root}/repos/MAGE:/workspace/MAGE:ro','-v',f'{model}:/model:ro','--workdir','/workspace/MAGE']
-        for k,v in dict(TP=tp,MODEL_PORT=model_port,SHOP_PORT=shop_port,LAUNCH_ID=now,EXPERIMENT_OUTPUT='/study/runs/primary'+ref,MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service'+ref+'.json',NVIDIA_VISIBLE_DEVICES=','.join(uuids),USER='runner',LOGNAME='runner').items():cmd+=['-e',f'{k}={v}']
+        for k,v in dict(TP=tp,MODEL_PORT=model_port,SHOP_PORT=shop_port,LAUNCH_ID=now,EXPERIMENT_OUTPUT='/study/runs/mage-webshop-full-context-v2'+ref,MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-mage-webshop-v2'+ref+'.json',NVIDIA_VISIBLE_DEVICES=','.join(uuids),USER='runner',LOGNAME='runner').items():cmd+=['-e',f'{k}={v}']
         label=f'org.memoryarena.fullcontext.launch={now}'
         commands = cmd + ['--label', label, '--entrypoint', 'bash', image, '/study/deploy/run-inside.sh']
         supervise(commands, label, uuids)

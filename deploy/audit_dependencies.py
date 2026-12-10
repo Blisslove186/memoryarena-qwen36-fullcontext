@@ -243,8 +243,8 @@ def rows(sources):
                 i,
                 "shopping_service",
                 spec,
-                "official native Shopping service",
-                "selected_domain_reference",
+                "MemoryArena original Shopping service (historical reference)",
+                "broader_upstream_environment",
             )
     # The Search file is TOML despite the requirements.txt file name.
     import tomllib
@@ -380,7 +380,7 @@ def report(args):
     runtime_notes = {
         "actor": "vLLM/torch/CUDA must form a wheel-compatible set. MAGE README recommends CUDA 13.0; selected +cu129 wheel is an intentional variant, separate from vLLM's public base version.",
         "travel": "Official tool executor loads CSV tables with pandas. This adapted Travel path does not require a remote SQL service or SQLAlchemy. The libsqlite and SQLAlchemy pins in the formal conda snapshot do not constrain Travel.",
-        "shopping": "Native WebShop has a separate process/interpreter. Its Lucene/Pyserini backend uses a JDK and en_core_web_lg; compare the actual versions here and verify the purchase/reward behavior separately.",
+        "shopping": "MAGE WebShopEnv runs the Flask service in a separate interpreter. Its Lucene/Pyserini backend uses a JDK and en_core_web_lg; compare the actual versions here and verify the purchase/reward behavior separately.",
         "search": "Selected SQLite FTS5 BM25 + local Qwen judge; SQLite is the worker interpreter's linked runtime. MAGE JDK21+/FAISS/NumPy constraints refer to its hybrid retriever. Official dense Search also uses FAISS, but this is not the active retrieval mode.",
         "formal": "Frozen official Math prompt and MAGE judge rubric are used. The official combined conda lock is a reference snapshot and includes unrelated tools, CUDA and alternative providers. Python3.12 differs from its 3.10.19.",
         "full_context": "No published per-domain Full Context dependency lock was found in the pinned MAGE tree; MAGE package requirements are provenance, not verified dependencies used for its historical Table 3 run.",

@@ -14,11 +14,21 @@ import traceback
 import uuid
 from pathlib import Path
 from .actor_client import Context, WindowExhausted
+from .adapters.mage_webshop_source import COMMENT_SHA256, COMMENT_URL, reference_file
 from .manifest import DOMAINS, freeze
 from .scoring import summarize
 from .traces import atomic
 
 STAGES = ("smoke", "validation", "formal")
+SHOPPING_PROTOCOL = {
+    "name": "mage-webshop-full-context-v2",
+    "source": COMMENT_URL,
+    "source_sha256": COMMENT_SHA256,
+    "history": "MAGE BaseAgent current action chain and all earlier subtask traces",
+    "score": "MAGE WebShop environment reward >= 1",
+    "PS_aggregation": "micro_subtasks",
+    "sample_attempts": 1,
+}
 
 
 def load(path):
@@ -34,7 +44,19 @@ def artifact(path, value):
 
 
 def adapter(name):
-    return importlib.import_module("full_context.adapters." + name)
+    return importlib.import_module(
+        "full_context.adapters."
+        + ("shopping_reference" if name == "shopping" else name)
+    )
+
+
+def check_output_protocol(output, require_existing):
+    receipt = output / "protocol.json"
+    if receipt.is_file():
+        if load(receipt).get("shopping_protocol") != SHOPPING_PROTOCOL:
+            raise RuntimeError(f"{output} uses a different Shopping protocol")
+    elif require_existing or any((output / stage).exists() for stage in STAGES):
+        raise RuntimeError(f"missing v2 protocol receipt in {output}")
 
 
 @lru_cache(maxsize=1)
@@ -156,6 +178,7 @@ def cohort(manifest, stage, output, score_name="result"):
             sum(rates) / len(rates) if None not in rates else None
         ),
         "search_protocol": "local BM25 + local Qwen judge",
+        "shopping_protocol": SHOPPING_PROTOCOL["name"],
     }
     atomic(output / stage / (score_name + "-summary.json"), summary)
     return rows
@@ -299,6 +322,7 @@ def main():
 
     with (out / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check_output_protocol(out, require_existing=opt.mode != "sequence")
         if opt.mode == "report":
             for stage in [opt.stage] if opt.stage else STAGES:
                 cohort(actual, stage, out)
@@ -313,12 +337,16 @@ def main():
                 rescore_search(actual, stage, out, "mage-match")
             return
         server_meta = Path(
-            os.getenv("MEMORYARENA_SERVICE_RECEIPT", "/study/protocol/service.json")
+            os.getenv(
+                "MEMORYARENA_SERVICE_RECEIPT",
+                "/study/protocol/service-mage-webshop-v2.json",
+            )
         )
         if not server_meta.is_file():
             raise SystemExit(f"missing verified service launch receipt {server_meta}")
         package = Path(__file__).resolve().parent
         search_data = Path(os.environ["MEMORYARENA_SEARCH_DIR"])
+        reference_file()
         config = {
             "manifest_sha256": hashlib.sha256(opt.manifest.read_bytes()).hexdigest(),
             "actor": actual["actor"],
@@ -329,6 +357,7 @@ def main():
             "search_backend": "bm25",
             "primary_search_scorer": "qwen",
             "search_rescore": "mage-match on the saved @1 submissions",
+            "shopping_protocol": SHOPPING_PROTOCOL,
             "server": load(server_meta),
             "cpu_preparation": load(opt.manifest.parent / "cpu-ready.json"),
             "source_files": {

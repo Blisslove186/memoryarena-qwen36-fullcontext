@@ -7,6 +7,7 @@ __pycache__/
 .env.*
 !.env.example
 /.study/
+/.study-v2/
 /assets/
 /cache/
 /envs/

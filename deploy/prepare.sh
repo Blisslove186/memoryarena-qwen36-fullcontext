@@ -8,7 +8,7 @@ if [[ "$base" == / || "$base" == "$model" || "$base" == "$repo" ]]; then
     echo "Select a dedicated STUDY_ROOT distinct from the model and repository" >&2; exit 2
 fi
 mkdir -p "$base"
-if [[ ! -f "$base/.public-study" && -n "$(ls -A "$base")" ]]; then
+if [[ ! -f "$base/.public-study-mage-webshop-v2" && -n "$(ls -A "$base")" ]]; then
     echo "Select an empty study directory for first use" >&2; exit 2
 fi
 exec 9>"$base/.study.lock"
@@ -16,7 +16,7 @@ flock -n 9 || { echo "This study is being prepared or evaluated" >&2; exit 1; }
 if [[ -d "$base/runs" && -n "$(ls -A "$base/runs")" ]]; then
     echo "Existing experiment outputs detected. Resume with launch.py or select a fresh study directory." >&2; exit 1
 fi
-touch "$base/.public-study"
+touch "$base/.public-study-mage-webshop-v2"
 mkdir -p "$base"/{deploy,code,protocol,logs,cache/home,cache/wheels,envs,tmp,assets,repos/MemoryArena,repos/MAGE}
 # Stage the *public* checkout; the evaluation reads exactly this staged version.
 cp -a "$repo/deploy/." "$base/deploy/"

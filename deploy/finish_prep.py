@@ -1,7 +1,7 @@
 """Freeze the validated CPU deployment and selected Shopping service for launch."""
-import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -9,13 +9,16 @@ BASE = Path('/study')
 INPUTS = [
     'protocol/deployment.json', 'protocol/model-verified.json', 'deploy/check_weights.py', 'deploy/model-files.json',
     'protocol/manifest.json', 'protocol/search-probe.json', 'protocol/bm25-index.json',
-    'protocol/travel-live-control.json', 'protocol/shopping-live-control.json',
+    'protocol/travel-live-control.json', 'protocol/mage-webshop-control.json',
     'logs/protocol-tests.txt', 'logs/final-worker-tests.txt', 'envs/actor/.verified',
     'logs/vllm-cli-schema.json', 'logs/vllm-freeze.txt', 'logs/bench-freeze.txt',
     'logs/worker-freeze.txt', 'logs/dependency-alignment.json', 'logs/model-config-probe.txt',
     'assets/.verified', 'repos/MemoryArena/.ready', 'repos/MAGE/.ready',
     'deploy/launch.py', 'deploy/inventory.py', 'deploy/runtime.sh', 'deploy/run-inside.sh',
-    'assets/search-runtime/references.jsonl',
+    'assets/search-runtime/references.jsonl', 'assets/mage-webshop-reference.py',
+    'assets/mage-webshop-v2/build.json', 'deploy/mage_webshop_server.py', 'deploy/mage_webshop_probe.py',
+    'deploy/build_mage_webshop.py', 'deploy/fetch_mage_webshop_reference.py', 'deploy/assets/shop.json',
+    'logs/shop-legacy-freeze.txt', 'deploy/shop-legacy-python.sh',
 ]
 
 
@@ -28,18 +31,28 @@ def verified(condition, message):
         raise RuntimeError(message)
 
 
+def file_digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--legacy-shopping-service', action='store_true')
-    args = parser.parse_args()
     checks = INPUTS.copy()
     checks.extend(str(path.relative_to(BASE)) for path in sorted((BASE / 'code/full_context').rglob('*.py')))
     verified('code/full_context/runner.py' in checks, 'missing benchmark worker code')
     shop_worker = '/study/envs/bench/bin/python'
-    service = shop_worker
-    if args.legacy_shopping_service:
-        checks.extend(['protocol/shopping-legacy-live-control.json', 'logs/shop-legacy-freeze.txt', 'deploy/shop-legacy-python.sh'])
-        service = '/study/deploy/shop-legacy-python.sh'
+    service = '/study/deploy/shop-legacy-python.sh'
+    build = record('assets/mage-webshop-v2/build.json')
+    verified(build['inputs']['mage_revision'] == '868e36bd3bdb378250f2f7457af5960193c9598c'
+             and build['inputs']['product_revision'] == 'ce990fff5aee388db2706f07820c578ab68e0453'
+             and build['documents'] > 1000000, 'incorrect MAGE WebShop full-catalog build')
+    for rel, expected in {**build['inputs']['source_sha256'], **build['index_sha256']}.items():
+        key = 'assets/mage-webshop-v2/' + rel
+        verified(file_digest(BASE / key) == expected, 'WebShop runtime artifact changed: ' + rel)
+        checks.append(key)
+    verified(file_digest(BASE / 'assets/mage-webshop-reference.py') ==
+             '15fe22a3991908182fb1b3cd7937fcf39448cbaa24a5422c567fc6ee140d610a',
+             'unexpected MAGE owner reference')
     for path in checks:
         verified((BASE / path).is_file(), 'missing verified control ' + path)
     lifecycle_path = 'protocol/launcher-lifecycle-probe.json'
@@ -54,19 +67,23 @@ def main():
         checks.append(lifecycle_path)
     live = record('logs/dependency-alignment.json')['runtimes']
     verified(live and all(item.get('distributions') and not item.get('error') for item in live.values()), 'dependency inspection failed')
-    expected_python = '3.8.13' if args.legacy_shopping_service else live['shopping']['python']
+    expected_python = '3.8.13'
     verified(live['shopping_service']['python'] == expected_python, 'audit must inspect the selected Shopping service')
-    verified('\nOK\n' in (BASE / 'logs/final-worker-tests.txt').read_text(), 'worker integration tests failed')
+    blocks = re.split(r'^=== (test_\w+) ===$', (BASE / 'logs/final-worker-tests.txt').read_text(), flags=re.M)
+    tests = dict(zip(blocks[1::2], blocks[2::2]))
+    required = {'test_protocol', 'test_reasoning_search', 'test_gpu_supervisor', 'test_shopping_travel',
+                'test_search_comparison', 'test_shopping_reference', 'test_webshop_protocol'}
+    verified(required == set(tests) and all(re.search(r'Ran [1-9]\d* tests? in ', tests[k])
+             and re.search(r'^OK$', tests[k], flags=re.M) for k in required), 'v2 integration tests failed or absent')
     verified((BASE / 'logs/protocol-tests.txt').read_text().strip().endswith('OK'), 'protocol integration tests failed')
     search = record('protocol/search-probe.json')
     verified(search['canonical_references_matched'] == 221 and search['snippet_reproduced'], 'search index or canonical reference probe failed')
     verified(record('protocol/bm25-index.json')['documents'] == 100195, 'unexpected retrieval corpus size')
-    shopping = record('protocol/shopping-live-control.json')
-    verified(shopping['scorer_controls'] == {'matching': True, 'incompatible': False}, 'shopping scorer controls failed')
-    if args.legacy_shopping_service:
-        legacy = record('protocol/shopping-legacy-live-control.json')
-        verified(legacy['python'] == '3.8.13' and legacy['live']['scorer_controls'] == shopping['scorer_controls'], 'legacy service controls failed')
-        verified(legacy['spacy_model_wheel']['sha256'] == '7b1681d44181b1ae6517044c9beed90cb71faaa0d7dc92bf18fbe590847051d5', 'unexpected WebShop spaCy model wheel')
+    shopping = record('protocol/mage-webshop-control.json')
+    verified(shopping['protocol'] == 'mage-webshop-full-context-v2' and
+             shopping['scorer_controls'] == {'matching': 1, 'nonmatching': 0}
+             and shopping['separate_sessions'] and shopping['matching_asin'] != shopping['nonmatching_asin']
+             and shopping['search_result_count'] > 0, 'native MAGE shopping controls failed')
     travel = record('protocol/travel-live-control.json')['scorer_control']
     verified(len(travel['outcomes']) == 8 and sum(travel['outcomes'].values()) == 1, 'travel scorer control failed')
     repos = {'MemoryArena': '6cd9de14b71915e39ac742a20dc33785e14b6aab', 'MAGE': '868e36bd3bdb378250f2f7457af5960193c9598c'}
@@ -79,7 +96,8 @@ def main():
     verified(Path(service).is_file(), 'missing selected service executable')
     receipt = {
         'scope': 'prepared and CPU verified; requires live smoke with idle GPUs',
-        'files': {path: hashlib.sha256((BASE / path).read_bytes()).hexdigest() for path in checks},
+        'files': {path: file_digest(BASE / path) for path in checks},
+        'shopping_protocol': 'mage-webshop-full-context-v2',
         'model_shards': shards,
         'shopping_worker_python': shop_worker,
         'shopping_service_python': service,

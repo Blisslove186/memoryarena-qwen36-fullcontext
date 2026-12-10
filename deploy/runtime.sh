@@ -6,7 +6,9 @@ export MEMORYARENA_TASK_ROOT=/study/assets/tasks MEMORYARENA_TASKS_DIR=/study/as
 export MEMORYARENA_TRAVEL_DB=/study/assets/travel MEMORYARENA_WEBSHOP_DATA_ROOT=/study/assets/shop
 export WEBSHOP_CATALOG_CACHE_DIR=/study/cache/shopping MEMORYARENA_SEARCH_DIR=/study/assets/search-runtime
 export MEMORYARENA_SEARCH_BACKEND=bm25 MEMORYARENA_SEARCH_SCORER=qwen
-export MEMORYARENA_SHOP_URL="http://127.0.0.1:${SHOP_PORT:-36004}"
+export MAGE_WEBSHOP_URL="http://127.0.0.1:${SHOP_PORT:-36004}"
+export MAGE_WEBSHOP_ENV=/study/assets/mage-webshop-v2
+export MAGE_WEBSHOP_SNIPPET=/study/assets/mage-webshop-reference.py
 export ACTOR_BASE_URL="http://127.0.0.1:${MODEL_PORT:-38004}/v1"
 export HOME=/study/cache/home TMPDIR=/study/tmp HF_HOME=/study/cache/huggingface
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
@@ -19,10 +21,7 @@ if [[ -f /study/assets/formal/o200k_base.tiktoken ]]; then
 fi
 shop_python=/study/envs/bench/bin/python
 export MEMORYARENA_SHOP_PYTHON="$shop_python"
-export MEMORYARENA_SHOP_SERVICE_PYTHON="$shop_python"
-if [[ -s /study/protocol/cpu-ready.json ]]; then
- MEMORYARENA_SHOP_SERVICE_PYTHON=$(python -c 'import json; print(json.load(open("/study/protocol/cpu-ready.json"))["shopping_service_python"])')
-fi
+export MEMORYARENA_SHOP_SERVICE_PYTHON=/study/deploy/shop-legacy-python.sh
 bp=/study/envs/worker/bin/python
 export JAVA_HOME="$("$shop_python" -c 'import jdk4py; print(jdk4py.JAVA_HOME)')"
 export PATH="$JAVA_HOME/bin:$PATH"

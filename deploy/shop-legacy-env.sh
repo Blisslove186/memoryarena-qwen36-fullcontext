@@ -23,7 +23,7 @@ sp=/study/envs/shop-legacy/bin/python
 uv pip install "${uv_index[@]}" --python "$sp" \
     'numpy==1.22.4' 'pandas==1.4.2' 'scikit-learn==1.1.1' 'scipy==1.9.3' \
     'spacy==3.4.4' 'pydantic==1.10.13' 'fastapi==0.109.0' 'uvicorn==0.27.0' \
-    'gym==0.24.0' 'Flask==2.1.2' 'Werkzeug==2.0.3' 'requests==2.27.1' \
+    'cleantext==1.1.4' 'rank_bm25==0.2.2' 'gym==0.24.0' 'Flask==2.1.2' 'Werkzeug==2.0.3' 'requests==2.27.1' \
     'beautifulsoup4==4.11.1' 'rich==12.4.4' 'thefuzz==0.19.0' \
     'tqdm==4.64.0' 'faiss-cpu==1.7.4' 'transformers==4.19.2' \
     'nmslib==2.1.2' 'onnxruntime==1.14.1' 'pyjnius==1.5.0' \

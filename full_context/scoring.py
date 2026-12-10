@@ -1,6 +1,5 @@
 """Report immutable denominators and separate unresolved infrastructure cases."""
 
-from collections import defaultdict
 from statistics import mean
 
 
@@ -9,14 +8,12 @@ def average(seq):
 
 
 def summarize(domain, expected, results, fully_scored_metric=None):
-    successes, tasks, all_scores, per_position = [], [], [], defaultdict(list)
+    successes, tasks, all_scores = [], [], []
     slots, rewards, searches, tokens, judges, scorers = [], [], [], [], [], set()
     for chain_id, ids in expected.items():
         result = results.get(chain_id, {})
         values = [result.get("outcomes", {}).get(i) for i in ids]
         all_scores.extend(values)
-        for pos, value in enumerate(values):
-            per_position[pos].append(value)
         complete = all(v is not None for v in values)
         if complete:
             tasks.append(average(values))
@@ -51,13 +48,6 @@ def summarize(domain, expected, results, fully_scored_metric=None):
     micro = average(scored) if len(scored) == ns else None
     ps = micro
     aggregation = "micro_subtasks"
-    if domain == "shopping":
-        ps = (
-            average([mean(v) for v in per_position.values()])
-            if len(scored) == ns
-            else None
-        )
-        aggregation = "macro_step_position"
     if domain in ("math", "physics"):
         ps = average(tasks) if len(scored) == ns else None
         aggregation = "macro_chain"
@@ -88,7 +78,9 @@ def summarize(domain, expected, results, fully_scored_metric=None):
             groups_with_scored_constraints=len(slots),
         )
     if domain == "shopping":
-        out["mean_attribute_reward"] = average(rewards) if len(rewards) == ns else None
+        out["mean_environment_reward"] = (
+            average(rewards) if len(rewards) == ns else None
+        )
     if domain == "search":
         out.update(
             final_Acc=rate,
