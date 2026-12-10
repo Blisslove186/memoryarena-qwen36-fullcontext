@@ -22,7 +22,7 @@ from .traces import atomic
 
 STAGES = ("smoke", "validation", "formal")
 PROTOCOL_VERSION = "mage-full-context-v3"
-SEARCH_PROTOCOL = "MAGE BrowseCompPlusEnv hybrid + mage-match, full 221 chains @1"
+SEARCH_PROTOCOL = "MAGE BrowseCompPlusEnv hybrid + mage-match, frozen formal sample @1"
 SHOPPING_PROTOCOL = {
     "name": "mage-webshop-full-context-v2",
     "source": COMMENT_URL,
@@ -60,12 +60,14 @@ def adapter(name):
     return module
 
 
-def check_output_protocol(output, require_existing):
+def check_output_protocol(output, require_existing, manifest_sha256):
     receipt = output / "protocol.json"
     if receipt.is_file():
         saved = load(receipt)
         if saved.get("version") != PROTOCOL_VERSION or saved.get("shopping_protocol") != SHOPPING_PROTOCOL:
             raise RuntimeError(f"{output} uses a different experiment protocol")
+        if saved.get("manifest_sha256") != manifest_sha256:
+            raise RuntimeError(f"{output} uses a different frozen manifest")
     elif require_existing or any((output / stage).exists() for stage in STAGES):
         raise RuntimeError(f"missing v3 protocol receipt in {output}")
 
@@ -336,13 +338,14 @@ def main():
         raise SystemExit("provide --output and the matching frozen manifest")
     if opt.mode == "sequence" and opt.stage:
         raise SystemExit("sequence always follows smoke, validation, formal")
+    manifest_sha256 = hashlib.sha256(opt.manifest.read_bytes()).hexdigest()
     out = opt.output
     out.mkdir(parents=True, exist_ok=True)
     import fcntl
 
     with (out / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        check_output_protocol(out, require_existing=opt.mode != "sequence")
+        check_output_protocol(out, require_existing=opt.mode != "sequence", manifest_sha256=manifest_sha256)
         if opt.mode == "report":
             for stage in [opt.stage] if opt.stage else STAGES:
                 cohort(actual, stage, out)
@@ -367,7 +370,7 @@ def main():
         reference_file()
         config = {
             "version": PROTOCOL_VERSION,
-            "manifest_sha256": hashlib.sha256(opt.manifest.read_bytes()).hexdigest(),
+            "manifest_sha256": manifest_sha256,
             "actor": actual["actor"],
             "revision": actual["revision"],
             "context": 131072,

@@ -1,17 +1,17 @@
 # MemoryArena Full Context with Qwen3.6-27B
 
-使用 MAGE 公开交互协议评测完整可见历史。WebShop 执行作者给出的 Full Context 参考实现。Travel、Search、Math、Physics 依据作者说明与公开代码重建纯 ReAct。Search 使用 MAGE 原生混合检索和短答案匹配，覆盖全量 **221** 条任务链。[实验设置与历史差异](docs/experiment-settings.md) · [作者说明及参考实现](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985)
+使用 MAGE 公开交互协议评测完整可见历史。WebShop 执行作者给出的 Full Context 参考实现。Travel、Search、Math、Physics 依据作者说明与公开代码重建纯 ReAct。Search 使用 MAGE 原生混合检索和短答案匹配。[实验设置与历史差异](docs/experiment-settings.md) · [作者说明及参考实现](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985)
 
 | 子域 | 正式链 | 正式子任务 | 单子任务步数上限 |
 |---|---:|---:|---:|
-| Shopping | 60 | 360 | 60 |
-| Travel | 108 | 739 | 40 |
-| Search | 221 | 1,641 | 30 |
-| Math | 16 | 132 | 30 |
-| Physics | 8 | 36 | 30 |
-| **合计** | **413** | **2,908** | |
+| Shopping | 15 | 90 | 60 |
+| Travel | 27 | 180 | 40 |
+| Search | 22 | 164 | 30 |
+| Math | 4 | 36 | 30 |
+| Physics | 2 | 8 | 30 |
+| **合计** | **70** | **478** | |
 
-所有正式链采用 `@1`。四个抽样域沿用冻结的 40% 名单。Search 全量包含三个工程 ID，正式阶段为这些 ID 启动独立轨迹。先跑五条冒烟链和十条工程验证链，再运行正式评测。步数可计入显式 `Think`、`Finish` 和无效动作。[名单生成器](full_context/manifest.py) · [冻结名单](protocol/manifest.json)
+五个域按任务链各等概率、无放回抽取约 10% 的正式样本，共 70/701 条链。使用固定种子 `20261207:<domain>`，所有正式链采用 `@1`。先运行与正式样本互不重叠的五条冒烟链和十条工程验证链。步数可计入显式 `Think`、`Finish` 和无效动作。[名单生成器](full_context/manifest.py) · [冻结名单](protocol/manifest.json)
 
 ## 在 Docker 中准备和启动
 
@@ -35,5 +35,6 @@ python3 deploy/launch.py 0,3 --embedding-gpu 4
 
 ## 历史版本
 
+- [v3 扩展名单](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/dc6c5bc1b9f6fe3731e950783ce5f00f7a7abb1e) 使用 Search 全量和其余四域约 40% 的样本，共 413 条正式链。
 - [v2 MAGE WebShop 参考版](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/v2-mage-webshop-full-context) 固定在 `1fd9f27`，含 WebShop 作者实现和旧四域协议。
 - [v1 MemoryArena 原生版](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/v1-memoryarena-native) 固定在 `1594b75`。

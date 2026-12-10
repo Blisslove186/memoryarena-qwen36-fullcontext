@@ -108,17 +108,20 @@ class WebShopProtocolTests(unittest.TestCase):
     def test_legacy_outputs_are_rejected(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            check_output_protocol(root, require_existing=False)
+            check_output_protocol(root, require_existing=False, manifest_sha256="current")
             (root / "formal").mkdir()
             with self.assertRaisesRegex(RuntimeError, "missing v3"):
-                check_output_protocol(root, require_existing=False)
+                check_output_protocol(root, require_existing=False, manifest_sha256="current")
             atomic(root / "protocol.json", {"shopping_protocol": "old"})
             with self.assertRaisesRegex(RuntimeError, "different experiment"):
-                check_output_protocol(root, require_existing=True)
+                check_output_protocol(root, require_existing=True, manifest_sha256="current")
             atomic(root / "protocol.json", {
                 "version": PROTOCOL_VERSION, "shopping_protocol": SHOPPING_PROTOCOL,
+                "manifest_sha256": "current",
             })
-            check_output_protocol(root, require_existing=True)
+            check_output_protocol(root, require_existing=True, manifest_sha256="current")
+            with self.assertRaisesRegex(RuntimeError, "different frozen manifest"):
+                check_output_protocol(root, require_existing=True, manifest_sha256="other")
 
 
 if __name__ == "__main__":

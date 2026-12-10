@@ -1,4 +1,4 @@
-"""Freeze full Search and the previous stratified rosters for the other domains."""
+"""Freeze a uniform 10% sample within each domain."""
 
 import hashlib
 import json
@@ -7,14 +7,14 @@ import random
 from pathlib import Path
 
 SEED = "20261207"
-FORMAL_FRACTION = 0.40
-# (official data directory, total chains, initial formal sample, step cap, first native step)
+FORMAL_FRACTION = 0.10
+# (official data directory, total chains, step cap, first native step)
 DOMAINS = {
-    "shopping": ("bundled_shopping", 150, 15, 60, 1),
-    "travel": ("group_travel_planner", 270, 27, 40, 1),
-    "search": ("progressive_search", 221, 22, 30, 0),
-    "math": ("formal_reasoning_math", 40, 4, 30, 0),
-    "physics": ("formal_reasoning_phys", 20, 2, 30, 0),
+    "shopping": ("bundled_shopping", 150, 60, 1),
+    "travel": ("group_travel_planner", 270, 40, 1),
+    "search": ("progressive_search", 221, 30, 0),
+    "math": ("formal_reasoning_math", 40, 30, 0),
+    "physics": ("formal_reasoning_phys", 20, 30, 0),
 }
 MODEL = "Qwen/Qwen3.6-27B"
 REVISION = "6a9e13bd6fc8f0983b9b99948120bc37f49c13e9"
@@ -33,14 +33,14 @@ def freeze():
         "actor": MODEL,
         "revision": REVISION,
         "sampling": (
-            "numeric ascending IDs; Python Random(seed string, version=2); preserve "
-            "initial formal and engineering draws, then sample remaining chains without replacement; "
-            "Search formal covers the complete official roster with fresh attempts"
+            "numeric ascending IDs; Python Random(seed string, version=2); in each domain sample "
+            "round(total * formal_fraction) chains uniformly without replacement, then sample three "
+            "engineering chains from the remaining IDs"
         ),
         "formal_fraction": FORMAL_FRACTION,
         "domains": {},
     }
-    for domain, (folder, total, initial, cap, first) in DOMAINS.items():
+    for domain, (folder, total, cap, first) in DOMAINS.items():
         raw = (root / folder / "data.jsonl").read_bytes()
         rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
         by_id = {str(row["id"]): row for row in rows}
@@ -49,14 +49,9 @@ def freeze():
         ids = sorted(by_id, key=int)
         seed = f"{SEED}:{domain}"
         rng = random.Random(seed)
-        formal = rng.sample(ids, initial)
-        engineering = rng.sample([tid for tid in ids if tid not in formal], 3)
-        selected = set(formal + engineering)
-        remaining = [tid for tid in ids if tid not in selected]
-        take = round(total * FORMAL_FRACTION)
-        formal.extend(rng.sample(remaining, take - initial))
-        if domain == "search":
-            formal = ids
+        formal = rng.sample(ids, round(total * FORMAL_FRACTION))
+        selected = set(formal)
+        engineering = rng.sample([tid for tid in ids if tid not in selected], 3)
         sub_ids = {}
         for tid in ids:
             questions = by_id[tid]["questions"]
