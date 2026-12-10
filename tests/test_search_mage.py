@@ -116,7 +116,8 @@ class NativeSearchTests(unittest.TestCase):
         first_prompt = requests[0][1]
         self.assertIn("global objective", first_prompt)
         self.assertNotIn("unseen later clue", first_prompt)
-        self.assertIn("Store this failed query", first_prompt)
+        self.assertNotIn("Store", first_prompt)
+        self.assertIn("Try a different subset.", first_prompt)
         self.assertNotIn("Information Stored.", first_prompt)
         self.assertFalse(any("HIDDEN-" in request[1] for request in requests))
         self.assertEqual(ends["0"][0]["answer"], "first choice")
@@ -136,8 +137,33 @@ class NativeSearchTests(unittest.TestCase):
              and event["name"] in ("search", "get_document")], ["search", "get_document"]
         )
 
+    def test_rendered_prompts_match_upstream_except_static_store_instructions(self):
+        edits = [
+            ("- Store brief notes for failed searches and each document you read, whether relevant or not.\n", ""),
+            (" Store this failed query and try a different subset.", " Try a different subset."),
+            (" Store this irrelevant document.", ""),
+            (" Store this finding.", ""),
+        ]
+        args = ("first choice", "different choice", "14", "actual read")
+        _, _, actual, _ = self.replay(*args)
+
+        def original_prompts(agent, env):
+            role, constraint = search.role_and_constraint(agent)
+            return role, constraint, search.baseline_examples(agent, env=env)
+
+        with patch.object(search, "baseline_prompts", side_effect=original_prompts):
+            _, _, upstream, _ = self.replay(*args)
+        self.assertEqual(len(actual), len(upstream))
+        for adapted, original in zip(actual, upstream, strict=True):
+            expected = original[1]
+            for old, new in edits:
+                self.assertEqual(expected.count(old), 1)
+                expected = expected.replace(old, new)
+            self.assertEqual(adapted[1], expected)
+            self.assertEqual(adapted[2:], original[2:])
+
     def test_search_wire_keeps_visible_actions_and_discards_prior_hidden_reasoning(self):
-        visible_think = 'Think[{"response": "compare the atlas entries"}]'
+        visible_think = 'Think[{"response": "compare the atlas entries. Store this finding."}]'
         search_action = 'search[{"query": "atlas entries"}]'
         read = 'get_document[{"docid": "7309"}]'
         finish = 'Finish[{"response": "answer: early atlas; docids: [7309]"}]'

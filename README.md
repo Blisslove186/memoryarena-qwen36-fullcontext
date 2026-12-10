@@ -1,6 +1,6 @@
 # MemoryArena Full Context with Qwen3.6-27B
 
-使用 MAGE 公开交互协议评测完整可见历史。WebShop 执行作者给出的 Full Context 参考实现。Travel、Search、Math、Physics 依据作者说明与公开代码重建纯 ReAct。Search 从首题起展示主问题。此前子题的提交仅在完整交互历史中出现，当前题的提示不再单列已答清单或点名应核验的候选。本实验在 Search 的每次动作请求中开启模型内部 thinking，按上游客户端省略 `stop`。下一轮只继承可见动作、环境观察及 `Finish` 提交，内部推理单独存档。MAGE 方法组的 Search 动作关闭 thinking，论文未披露表 3 的 Search Full Context 开关。检索和判分仍采用 MAGE 的混合检索与短答案匹配。[实验设置与历史差异](docs/experiment-settings.md) · [作者说明及参考实现](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985)
+使用 MAGE 公开交互协议评测完整可见历史。WebShop 执行作者给出的 Full Context 参考实现。Travel、Search、Math、Physics 依据作者说明与公开代码重建纯 ReAct。Search 从首题起展示主问题。此前子题的提交仅在完整交互历史中出现，当前题的提示不再单列已答清单或点名应核验的候选。本实验在 Search 的每次动作请求中开启模型内部 thinking，按上游客户端省略 `stop`。下一轮只继承可见动作、环境观察及 `Finish` 提交，内部推理单独存档。MAGE 方法组的 Search 动作关闭 thinking，论文未披露表 3 的 Search Full Context 开关。Search 的固定角色和示例已清理要求调用 `Store` 的措辞。检索和判分仍采用 MAGE 的混合检索与短答案匹配。Math 和 Physics 每道子题只展示该步数据提供的背景，旧背景随对应子题的轨迹传入。[实验设置与历史差异](docs/experiment-settings.md) · [作者说明及参考实现](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985)
 
 | 子域 | 正式链 | 正式子任务 | 单子任务步数上限 |
 |---|---:|---:|---:|
@@ -31,12 +31,13 @@ python3 deploy/launch.py 0,3 --embedding-gpu 4
 
 ## 结果文件
 
-默认结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v3/`。每条链的 `submissions.json` 保存模型提交，`result.json` 保存判定及来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存请求、响应、动作和观察。每个域的 `mage-metrics/results.csv` 和 `task_<id>_token_usage.json` 可交给 MAGE 原版 `benchmark/parse_results.py`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。正式结果只使用发布的分域评分规则。
+默认结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v4/`。每条链的 `submissions.json` 保存模型提交，`result.json` 保存判定及来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存请求、响应、动作和观察。每个域的 `mage-metrics/results.csv` 和 `task_<id>_token_usage.json` 可交给 MAGE 原版 `benchmark/parse_results.py`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。正式结果只使用发布的分域评分规则。
 
 每次正式生成固定请求 65,536 个输出 token。vLLM 拒绝的超长请求会记录原始错误，抛异常的链按公开 runner 重新排队，持续的错误可能使当前阶段一直等待。已取得的有效成绩与出错尝试的轨迹分别保留。[协议及已知差异](docs/experiment-settings.md)
 
 ## 历史版本
 
+- `mage-full-context-reference-v3` 的 Math／Physics 会在当前子题重列累计背景，Search 的固定提示会要求记笔记。对应结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v3/`。[v3 源码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/9321ebd45c2301ea82e6585a50bedc9745792b44)
 - `mage-full-context-reference-v2` 的 Search 动作关闭 thinking，并使用 `"\nObservation: "` 停止序列。完整版本固定于 `5a95be10bd8cb2401bd0ec5dad47af0cfe583db3`，旧结果位于 `$STUDY_ROOT/runs/mage-full-context-reference-v2/`。[v2 源码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/5a95be10bd8cb2401bd0ec5dad47af0cfe583db3)
 - `mage-full-context-reference-v1` 对应提交 `fa11c41`。Search 曾在当前题中列出此前答案与引用，并依据既有提交给出候选提示。历史运行目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v1/`。[旧协议代码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/fa11c418773ca48ac94d3c1494bb57c3bae18eca)
 - [更早的 10% 实验](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/512b47add116aee49a16d51c02aabd4af8bb5f74) 保留旧版窗口处理、评分与客户端实现。

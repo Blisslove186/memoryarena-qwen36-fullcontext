@@ -61,6 +61,29 @@ def role_and_constraint(agent):
     return prompts["role"], prompts["constraint"]
 
 
+def baseline_prompts(agent, env):
+    """Adapt the pinned role and few-shot examples before any live interaction."""
+    role, constraint = role_and_constraint(agent)
+    role = "".join(
+        line for line in role.splitlines(keepends=True)
+        if not line.startswith("- Store brief notes for failed searches ")
+    )
+    # _build_examples constructs fresh actions. Edit only the three authored
+    # Think examples; a live action or observation may legitimately say Store.
+    examples = baseline_examples(agent, env=env)
+    for _, chain, _ in examples:
+        for action, _ in chain:
+            if action is not None and action.name == "Think":
+                text = action.params["response"]
+                text = text.replace(
+                    " Store this failed query and try a different subset.",
+                    " Try a different subset.",
+                )
+                text = text.removesuffix(" Store this irrelevant document.")
+                action.params["response"] = text.removesuffix(" Store this finding.")
+    return role, constraint, examples
+
+
 def task_instruction(agent, questions, index):
     """Use the upstream task wording with prior submissions available only in the trace."""
     tree = SimpleNamespace(
@@ -88,8 +111,7 @@ def run(ctx, chain_id):
     module = load_mage_module("websearch", "search_mage_agent")
     agent = module.SearchMAGEAgent
     env = environment()
-    role, constraint = role_and_constraint(agent)
-    examples = baseline_examples(agent, env=env)
+    role, constraint, examples = baseline_prompts(agent, env)
     questions = load_rows("progressive_search", 221)[chain_id]["questions"]
     ctx.event(
         "retrieval_configuration",

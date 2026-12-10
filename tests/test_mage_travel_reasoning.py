@@ -1,6 +1,7 @@
 """Offline controls for the MAGE-based Travel, Math and Physics adapters."""
 
 import os
+import re
 import unittest
 from unittest.mock import patch
 
@@ -72,6 +73,63 @@ class TestMageTravelReasoning(unittest.TestCase):
                 self.assertIn(sym_observation, ctx.prompts[-1][2])
                 self.assertEqual(
                     ctx.submissions, {"0": "wrong-answer-preserved", "1": "2x"}
+                )
+
+    def test_reasoning_renders_source_background_at_each_original_position(self):
+        first, later = "First calibration premise.", "Additional boundary premise."
+        preamble = "% filtered source comment\n"
+        row = {
+            "questions": [f"Question {i}" for i in range(5)],
+            "backgrounds": [preamble + first, "", first, later, preamble],
+            "answers": [f"Reference {i}" for i in range(5)],
+        }
+        actor_blocks = [[first], [], [first], [later], []]
+        judge_blocks = [[first], [first], [first], [first, later], [first, later]]
+        background_pattern = r"=== BACKGROUND ===\n(.*?)\n=== END BACKGROUND ==="
+        for kind in ("math", "physics"):
+            with (
+                self.subTest(kind=kind),
+                patch.object(reasoning_mage.reasoning, "row_for", return_value=row),
+            ):
+                ctx = Replay(['Finish[{"response":"scripted submission"}]'] * 5)
+                reasoning_mage.run(ctx, "background-control", kind)
+                previous_blocks = []
+                self.assertEqual(len(ctx.prompts), len(actor_blocks))
+                for index, (sid, prompt, history, _, _) in enumerate(ctx.prompts):
+                    self.assertEqual(sid, str(index))
+                    execution = prompt.split("\n[Execution]\nTask:", 1)[1]
+                    self.assertTrue(execution.startswith(history))
+                    current = execution[len(history) :]
+                    self.assertEqual(
+                        re.findall(background_pattern, history, re.S), previous_blocks
+                    )
+                    self.assertEqual(
+                        re.findall(background_pattern, current, re.S),
+                        actor_blocks[index],
+                    )
+                    self.assertNotIn("filtered source comment", execution)
+                    previous_blocks.extend(actor_blocks[index])
+
+                ctx.base = "http://judge.example.test/v1"
+                ctx.last_judge_unavailable = False
+                judge_backgrounds = {}
+
+                def judge(messages, *, subtask):
+                    prompt = messages[-1]["content"]
+                    section = prompt.split("### Background\n", 1)[1]
+                    judge_backgrounds[subtask] = section.split(
+                        "\n\n### Question Context", 1
+                    )[0]
+                    return "CORRECT"
+
+                ctx.judge = judge
+                reasoning_mage.score(ctx, "background-control", ctx.submissions, kind)
+                self.assertEqual(
+                    judge_backgrounds,
+                    {
+                        str(i): "\n\n".join(parts)
+                        for i, parts in enumerate(judge_blocks)
+                    },
                 )
 
     def test_pinned_judge_handles_empty_predictions_unavailable_calls_and_cache(self):

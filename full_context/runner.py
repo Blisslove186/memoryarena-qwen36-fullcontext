@@ -21,8 +21,11 @@ from .scoring import reference_report
 from .traces import atomic
 
 STAGES = ("smoke", "validation", "formal")
-PROTOCOL_VERSION = "mage-full-context-reference-v3"
-SEARCH_PROTOCOL = "MAGE BrowseCompPlusEnv hybrid + mage-match @1, action thinking on, visible history only (no prior hidden reasoning)"
+PROTOCOL_VERSION = "mage-full-context-reference-v4"
+SEARCH_PROTOCOL = (
+    "MAGE BrowseCompPlusEnv hybrid + mage-match @1, action thinking on, visible history only, "
+    "static prompts omit Store instructions"
+)
 SHOPPING_PROTOCOL = {
     "name": "mage-webshop-full-context-v2",
     "source": COMMENT_URL,
@@ -291,7 +294,7 @@ def main():
         server_meta = Path(
             os.getenv(
                 "MEMORYARENA_SERVICE_RECEIPT",
-                "/study/protocol/service-mage-full-context-reference-v3.json",
+                "/study/protocol/service-mage-full-context-reference-v4.json",
             )
         )
         if not server_meta.is_file():
@@ -307,6 +310,7 @@ def main():
             "turn_output_cap": 65536,
             "workers": [1, 8, 8],
             "search_protocol": SEARCH_PROTOCOL,
+            "formal_actor_background": "current dataset step, prior background retained in its original trace",
             "search_backend": "mage-hybrid",
             "primary_search_scorer": "mage-match",
             "shopping_protocol": SHOPPING_PROTOCOL,

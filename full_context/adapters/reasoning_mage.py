@@ -63,22 +63,16 @@ def run(ctx, chain_id, kind):
     role, constraint, agent_instruction = _prompts(source, domain)
     examples = baseline_examples(agent_class)
     row = reasoning.row_for(kind, chain_id)
-    previous, backgrounds = [], []
+    previous = []
     for index, (question, background) in enumerate(
         zip(row["questions"], row["backgrounds"], strict=True)
     ):
         sid = str(index)
         ctx.begin(sid)
         bg = env_class._strip_latex_preamble(background)
-        if bg and bg not in backgrounds:
-            backgrounds.append(bg)
         parts = []
-        if backgrounds:
-            parts.append(
-                "=== BACKGROUND ===\n"
-                + "\n\n".join(backgrounds)
-                + "\n=== END BACKGROUND ==="
-            )
+        if bg:
+            parts.append(f"=== BACKGROUND ===\n{bg}\n=== END BACKGROUND ===")
         parts.append(
             f"=== PROBLEM (Sub-problem {index + 1}) ===\n"
             f"The current problem you need to solve:\n{question.strip()}\n=== END PROBLEM ==="

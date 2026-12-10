@@ -104,7 +104,11 @@ class WebShopProtocolTests(unittest.TestCase):
             atomic(root / "protocol.json", {"shopping_protocol": "old"})
             with self.assertRaisesRegex(RuntimeError, "different experiment"):
                 check_output_protocol(root, require_existing=True, manifest_sha256="current")
-            for previous in ("mage-full-context-reference-v1", "mage-full-context-reference-v2"):
+            for previous in (
+                "mage-full-context-reference-v1",
+                "mage-full-context-reference-v2",
+                "mage-full-context-reference-v3",
+            ):
                 with self.subTest(previous=previous):
                     atomic(root / "protocol.json", {
                         "version": previous,
