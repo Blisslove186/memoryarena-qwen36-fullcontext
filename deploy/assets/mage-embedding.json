@@ -1,0 +1,90 @@
+{
+  "name": "mage-embedding",
+  "revision": "1d8ad4ca9b3dd8059ad90a75d4983776a23d44af",
+  "items": [
+    {
+      "member": "1_Pooling/config.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/1_Pooling/config.json",
+      "bytes": 313,
+      "git_oid": "c5dd8df913b71a207df20c856ba12cbf48e53013"
+    },
+    {
+      "member": "config.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/config.json",
+      "bytes": 729,
+      "git_oid": "39c68b7e1512f93926bf7439cee0e88d3437f0ce"
+    },
+    {
+      "member": "config_sentence_transformers.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/config_sentence_transformers.json",
+      "bytes": 215,
+      "git_oid": "76aef3ade63553ebb698fe3c2a3264040ed093f8"
+    },
+    {
+      "member": "generation_config.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/generation_config.json",
+      "bytes": 117,
+      "git_oid": "d46f1983345269c582611bbedb3ca0a13f8e5f7b"
+    },
+    {
+      "member": "merges.txt",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/merges.txt",
+      "bytes": 1671853,
+      "git_oid": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"
+    },
+    {
+      "member": "model-00001-of-00004.safetensors",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/model-00001-of-00004.safetensors",
+      "bytes": 4900037024,
+      "sha256": "99b343597fe840706146144699a8b9188dd3387e43eb61faf0231b70b249d451"
+    },
+    {
+      "member": "model-00002-of-00004.safetensors",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/model-00002-of-00004.safetensors",
+      "bytes": 4915959512,
+      "sha256": "dff635b0f6dbbaad2a2d633ef037ec0a39bc165cc1806c712fbd6fcbcb4526c0"
+    },
+    {
+      "member": "model-00003-of-00004.safetensors",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/model-00003-of-00004.safetensors",
+      "bytes": 4983067656,
+      "sha256": "30b1d4c53d84eb018f642cad7b373f0aabf79699872d8702c1f38577c0a59a2f"
+    },
+    {
+      "member": "model-00004-of-00004.safetensors",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/model-00004-of-00004.safetensors",
+      "bytes": 335570376,
+      "sha256": "36cbc9c60375693629f25743c1e77ebb1724af58e671b2376463193c7fd21ef6"
+    },
+    {
+      "member": "model.safetensors.index.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/model.safetensors.index.json",
+      "bytes": 30432,
+      "git_oid": "ccf940ee00f0f478e333660f274e770fbbfa5bab"
+    },
+    {
+      "member": "modules.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/modules.json",
+      "bytes": 349,
+      "git_oid": "952a9b81c0bfd99800fabf352f69c7ccd46c5e43"
+    },
+    {
+      "member": "tokenizer.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/tokenizer.json",
+      "bytes": 11422947,
+      "sha256": "83cdf8c3a34f68862319cb1810ee7b1e2c0a44e0864ae930194ddb76bb7feb8d"
+    },
+    {
+      "member": "tokenizer_config.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/tokenizer_config.json",
+      "bytes": 7256,
+      "git_oid": "df3a9d96759529ca1006eb6db024bbb099a97578"
+    },
+    {
+      "member": "vocab.json",
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-8B/resolve/1d8ad4ca9b3dd8059ad90a75d4983776a23d44af/vocab.json",
+      "bytes": 2776833,
+      "git_oid": "4783fe10ac3adce15ac8f358ef5462739852c569"
+    }
+  ]
+}

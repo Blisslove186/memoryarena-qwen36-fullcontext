@@ -189,10 +189,10 @@ def rows(sources):
         name = slug(Requirement(line.strip()).name)
         kind = "shared_package" if group == "core" else "benchmark_package_reference"
         if name in {"faiss-cpu", "numpy", "pyserini"}:
-            kind = "mage_hybrid_search_only"
+            kind = "selected_mage_hybrid_search"
         if name in {"sympy", "antlr4-python3-runtime"}:
             kind = "mage_math_package_reference"
-        add("mage", i, "worker", line.strip(), group, kind)
+        add("mage", i, "search" if kind == "selected_mage_hybrid_search" else "worker", line.strip(), group, kind)
     for scope, chosen, role in (
         ("shopping", SHOP, "shopping"),
         ("travel", TRAVEL, "worker"),
@@ -319,6 +319,7 @@ def report(args):
     py = {
         "actor": args.actor_python,
         "worker": args.worker_python,
+        "search": os.environ.get("MEMORYARENA_SEARCH_PYTHON", "/study/deploy/search-python.sh"),
         "shopping": args.shopping_python,
         "shopping_service": args.shopping_service_python or args.shopping_python,
     }
@@ -379,10 +380,10 @@ def report(args):
     )
     runtime_notes = {
         "actor": "vLLM/torch/CUDA must form a wheel-compatible set. MAGE README recommends CUDA 13.0; selected +cu129 wheel is an intentional variant, separate from vLLM's public base version.",
-        "travel": "Official tool executor loads CSV tables with pandas. This adapted Travel path does not require a remote SQL service or SQLAlchemy. The libsqlite and SQLAlchemy pins in the formal conda snapshot do not constrain Travel.",
+        "travel": "MAGE TravelPlanRuntime builds the task-local catalog from the mapped TravelPlanner train.csv row. The official MemoryArena scorer also evaluates the identical saved plans offline.",
         "shopping": "MAGE WebShopEnv runs the Flask service in a separate interpreter. Its Lucene/Pyserini backend uses a JDK and en_core_web_lg; compare the actual versions here and verify the purchase/reward behavior separately.",
-        "search": "Selected SQLite FTS5 BM25 + local Qwen judge; SQLite is the worker interpreter's linked runtime. MAGE JDK21+/FAISS/NumPy constraints refer to its hybrid retriever. Official dense Search also uses FAISS, but this is not the active retrieval mode.",
-        "formal": "Frozen official Math prompt and MAGE judge rubric are used. The official combined conda lock is a reference snapshot and includes unrelated tools, CUDA and alternative providers. Python3.12 differs from its 3.10.19.",
+        "search": "Search uses MAGE Pyserini Lucene, NumPy 2, CPU FAISS, and a separate Qwen3-Embedding-8B endpoint. The search wrapper selects JDK21; the Shopping service keeps its original Java.",
+        "formal": "MAGE formal tools and rubrics are used with a disposable CPU tool sandbox. The official combined conda lock is a reference snapshot and includes unrelated tools, CUDA and alternative providers. Python3.12 differs from its 3.10.19.",
         "full_context": "No published per-domain Full Context dependency lock was found in the pinned MAGE tree; MAGE package requirements are provenance, not verified dependencies used for its historical Table 3 run.",
     }
     return {
@@ -413,8 +414,9 @@ def report(args):
             .get("en-core-web-lg"),
             "sqlite_worker_fts5_smoke": live["worker"].get("sqlite_fts5_bm25"),
             "shopping_jdk_javac": live["shopping"].get("javac"),
-            "search_backend": "sqlite-fts5-bm25",
-            "mage_hybrid_optional_jdk": manifest["install"]["url"] + f"#L{jvm_line}",
+            "search_backend": "mage-hybrid",
+            "search_java": live["search"].get("java"),
+            "mage_hybrid_required_jdk": manifest["install"]["url"] + f"#L{jvm_line}",
             "shopping_setup": manifest["shopping_setup"]["url"],
         },
         "interpretation": "Rows compare published specs independently, including incompatible/unused references. Counts are not readiness percentages. Feature tests and the live GPU qualification are separate.",

@@ -13,6 +13,7 @@ import sys
 import traceback
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from .actor_client import Context, WindowExhausted
 from .adapters.mage_webshop_source import COMMENT_SHA256, COMMENT_URL, reference_file
 from .manifest import DOMAINS, freeze
@@ -20,6 +21,8 @@ from .scoring import summarize
 from .traces import atomic
 
 STAGES = ("smoke", "validation", "formal")
+PROTOCOL_VERSION = "mage-full-context-v3"
+SEARCH_PROTOCOL = "MAGE BrowseCompPlusEnv hybrid + mage-match, full 221 chains @1"
 SHOPPING_PROTOCOL = {
     "name": "mage-webshop-full-context-v2",
     "source": COMMENT_URL,
@@ -44,19 +47,27 @@ def artifact(path, value):
 
 
 def adapter(name):
-    return importlib.import_module(
-        "full_context.adapters."
-        + ("shopping_reference" if name == "shopping" else name)
-    )
+    module_name = {
+        "shopping": "shopping_reference", "travel": "travel_mage",
+        "search": "search_mage", "math": "reasoning_mage", "physics": "reasoning_mage",
+    }[name]
+    module = importlib.import_module("full_context.adapters." + module_name)
+    if name in ("math", "physics"):
+        return SimpleNamespace(**{
+            entry: partial(getattr(module, entry), kind=name)
+            for entry in ("catalog", "run", "score")
+        })
+    return module
 
 
 def check_output_protocol(output, require_existing):
     receipt = output / "protocol.json"
     if receipt.is_file():
-        if load(receipt).get("shopping_protocol") != SHOPPING_PROTOCOL:
-            raise RuntimeError(f"{output} uses a different Shopping protocol")
+        saved = load(receipt)
+        if saved.get("version") != PROTOCOL_VERSION or saved.get("shopping_protocol") != SHOPPING_PROTOCOL:
+            raise RuntimeError(f"{output} uses a different experiment protocol")
     elif require_existing or any((output / stage).exists() for stage in STAGES):
-        raise RuntimeError(f"missing v2 protocol receipt in {output}")
+        raise RuntimeError(f"missing v3 protocol receipt in {output}")
 
 
 @lru_cache(maxsize=1)
@@ -135,6 +146,10 @@ def run_chain(
                 if v is not None:
                     outcomes[k] = v
                     sources[k] = previous["verdict_attempts"][k]
+                    if "mage_outcomes" in judged:
+                        judged["mage_outcomes"][k] = previous["mage_outcomes"][k]
+        if "final_accuracy" in judged:
+            judged["final_accuracy"] = outcomes[ids[-1]]
         result = {
             **judged,
             "chain_id": tid,
@@ -177,9 +192,13 @@ def cohort(manifest, stage, output, score_name="result"):
         "all_task_avg_SR_equal_weight_domains": (
             sum(rates) / len(rates) if None not in rates else None
         ),
-        "search_protocol": "local BM25 + local Qwen judge",
+        "search_protocol": SEARCH_PROTOCOL,
         "shopping_protocol": SHOPPING_PROTOCOL["name"],
     }
+    formal_tokens = [rows[name]["mean_actor_tokens_per_chain"] for name in ("math", "physics")]
+    summary["formal_reasoning_sum_of_domain_mean_actor_tokens"] = (
+        sum(formal_tokens) if None not in formal_tokens else None
+    )
     atomic(output / stage / (score_name + "-summary.json"), summary)
     return rows
 
@@ -227,11 +246,13 @@ def run_domain(de, stage, output, name, score_only=False, score_name="result"):
 def run_stage(manifest, stage, output, score_only=False, score_name="result"):
     for name in DOMAINS:
         domain = manifest["domains"][name]
-        shop_python = os.getenv("MEMORYARENA_SHOP_PYTHON")
+        setting = {
+            "shopping": "MEMORYARENA_SHOP_PYTHON", "search": "MEMORYARENA_SEARCH_PYTHON",
+        }.get(name)
+        interpreter = os.getenv(setting) if setting else None
         if (
-            name == "shopping"
-            and shop_python
-            and Path(shop_python).absolute() != Path(sys.executable).absolute()
+            interpreter
+            and Path(interpreter).absolute() != Path(sys.executable).absolute()
         ):
             request = dict(
                 de=domain,
@@ -242,7 +263,7 @@ def run_stage(manifest, stage, output, score_only=False, score_name="result"):
                 score_name=score_name,
             )
             subprocess.run(
-                [shop_python, "-m", "full_context.domain_worker"],
+                [interpreter, "-m", "full_context.domain_worker"],
                 input=json.dumps(request),
                 text=True,
                 check=True,
@@ -284,7 +305,7 @@ def rescore_search(manifest, stage, output, mode):
         stage_dir / f"search-{mode}-metrics.json",
         summarize("search", expected, results),
     )
-    if mode == "mage-match":
+    if mode == "qwen":
         from .search_comparison import write_comparison
 
         write_comparison(
@@ -293,11 +314,10 @@ def rescore_search(manifest, stage, output, mode):
             "result.json",
             f"{score_name}.json",
             metadata=search.comparison_metadata(expected),
+            scorers=("mage-match", "qwen"),
         )
         if failed:
-            raise RuntimeError(
-                f"{stage}: incomplete mage-match scores for chains {failed}"
-            )
+            print(f"{stage}: optional Qwen score incomplete for chains {failed}", flush=True)
 
 
 def main():
@@ -327,38 +347,38 @@ def main():
             for stage in [opt.stage] if opt.stage else STAGES:
                 cohort(actual, stage, out)
             return
-        if os.getenv("MEMORYARENA_SEARCH_BACKEND", "bm25") != "bm25":
-            raise SystemExit("frozen cohort uses BM25")
-        if (
-            opt.mode == "rescore"
-            and os.getenv("MEMORYARENA_SEARCH_SCORER") == "mage-match"
-        ):
+        if opt.mode == "rescore":
             for stage in [opt.stage] if opt.stage else STAGES:
-                rescore_search(actual, stage, out, "mage-match")
+                rescore_search(actual, stage, out, "qwen")
             return
+        if os.getenv("MEMORYARENA_SEARCH_BACKEND", "mage-hybrid") != "mage-hybrid":
+            raise SystemExit("frozen cohort uses the MAGE hybrid environment")
+        if os.getenv("MEMORYARENA_SEARCH_SCORER", "mage-match") != "mage-match":
+            raise SystemExit("primary Search scorer must be mage-match")
         server_meta = Path(
             os.getenv(
                 "MEMORYARENA_SERVICE_RECEIPT",
-                "/study/protocol/service-mage-webshop-v2.json",
+                "/study/protocol/service-mage-full-context-v3.json",
             )
         )
         if not server_meta.is_file():
             raise SystemExit(f"missing verified service launch receipt {server_meta}")
         package = Path(__file__).resolve().parent
-        search_data = Path(os.environ["MEMORYARENA_SEARCH_DIR"])
         reference_file()
         config = {
+            "version": PROTOCOL_VERSION,
             "manifest_sha256": hashlib.sha256(opt.manifest.read_bytes()).hexdigest(),
             "actor": actual["actor"],
             "revision": actual["revision"],
             "context": 131072,
             "turn_output_cap": 65536,
             "workers": [1, 8, 8],
-            "search_backend": "bm25",
-            "primary_search_scorer": "qwen",
-            "search_rescore": "mage-match on the saved @1 submissions",
+            "search_backend": "mage-hybrid",
+            "primary_search_scorer": "mage-match",
+            "search_rescore": "optional local Qwen on the saved @1 submissions",
             "shopping_protocol": SHOPPING_PROTOCOL,
             "server": load(server_meta),
+            "search_runtime": load(Path(os.environ["MAGE_SEARCH_LIVE_RECEIPT"])),
             "cpu_preparation": load(opt.manifest.parent / "cpu-ready.json"),
             "source_files": {
                 p.relative_to(package).as_posix(): hashlib.sha256(
@@ -366,21 +386,8 @@ def main():
                 ).hexdigest()
                 for p in sorted(package.rglob("*.py"))
             },
-            "search_corpus_sha256": (search_data / "corpus.sha256").read_text().strip(),
-            "search_reference_sha256": hashlib.sha256(
-                (search_data / "references.jsonl").read_bytes()
-            ).hexdigest(),
         }
         artifact(out / "protocol.json", config)
-        if opt.mode == "rescore":
-            score_name = os.getenv("MEMORYARENA_SEARCH_SCORER", "qwen")
-            if score_name != "qwen":
-                raise SystemExit("unknown local scorer")
-            for stage in [opt.stage] if opt.stage else STAGES:
-                rescore_search(actual, stage, out, "qwen")
-            return
-        if os.getenv("MEMORYARENA_SEARCH_SCORER", "qwen") != "qwen":
-            raise SystemExit("primary search scorer must be qwen")
         from .monitor import Monitor
 
         with Monitor(out / "resource-samples.jsonl"):
@@ -389,7 +396,6 @@ def main():
                 if not check_gate(report):
                     # Retry infrastructure only; successful tasks already return immediately.
                     report = run_stage(actual, stage, out)
-                rescore_search(actual, stage, out, "mage-match")
                 if not check_gate(report):
                     raise SystemExit(
                         f"{stage}: unresolved infrastructure or judge coverage; inspect {out / stage}"
@@ -399,7 +405,7 @@ def main():
 
                     verify_stage(actual, stage, out)
         print(
-            "All primary scores, Search comparisons and frozen trajectories saved.",
+            "All primary scores and frozen trajectories saved.",
             flush=True,
         )
 

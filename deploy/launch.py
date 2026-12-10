@@ -27,11 +27,30 @@ def select(indices):
         if bound or not g['idle'] or g['compute_processes'] or g['memory_used']>64:
             raise RuntimeError(f"card {g['index']} unavailable")
     return out
+def embedding_url(value):
+    from urllib.parse import urlsplit
+    parts = urlsplit(value)
+    if (parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1")
+            or parts.username is not None or parts.password is not None or parts.query or parts.fragment
+            or parts.path != "/v1/embeddings" or parts.port is None):
+        raise argparse.ArgumentTypeError("use a loopback URL including the port and /v1/embeddings")
+    return value
+
+
 def main():
     import fcntl
-    p=argparse.ArgumentParser();p.add_argument('indices',help='two comma-separated physical indices, e.g. 0,3');p.add_argument('--reference-tp4',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser()
+    p.add_argument('indices',help='comma-separated physical actor GPU IDs, e.g. 0,3')
+    p.add_argument('--reference-tp4',action='store_true')
+    p.add_argument('--qwen-rescore', action='store_true', help='grade saved Search submissions with local Qwen after evaluation')
+    source=p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--embedding-gpu', type=int, help='one additional explicitly approved idle GPU')
+    source.add_argument('--embedding-url', type=embedding_url, help='an existing authorized loopback service')
+    a=p.parse_args()
     ids=[int(x) for x in a.indices.split(',')];tp=4 if a.reference_tp4 else 2
-    if len(set(ids))!=tp or len(ids)!=tp:p.error('distinct card count must match TP')
+    if len(set(ids))!=tp or len(ids)!=tp or min(ids)<0:p.error('distinct nonnegative card count must match TP')
+    if a.embedding_gpu is not None and (a.embedding_gpu < 0 or a.embedding_gpu in ids):
+        p.error('embedding GPU must be a distinct nonnegative card ID')
     root = directory('STUDY_ROOT')
     model = directory('MODEL_DIR')
     configured = os.getenv('GPU_LOCK_DIR')
@@ -44,12 +63,12 @@ def main():
     run_lock = (root / '.study.lock').open('a')
     try:
         fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        prepared_launch(root, model, lock_root, ids, tp, a.reference_tp4)
+        prepared_launch(root, model, lock_root, ids, tp, a.reference_tp4, a.embedding_gpu, a.embedding_url, a.qwen_rescore)
     finally:
         run_lock.close()
 
 
-def prepared_launch(root, model, lock_root, ids, tp, reference_tp4):
+def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpu, provided_url, qwen_rescore):
     import fcntl
     for key in ('protocol/manifest.json','envs/actor/.verified','protocol/cpu-ready.json'):
         if not (root/key).is_file():raise RuntimeError(f'missing preparation receipt {key}')
@@ -58,8 +77,8 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4):
         if local.read_bytes() != (root / 'deploy' / source).read_bytes():
             raise RuntimeError('Checkout differs from staged preparation. Invoke the staged deploy/launch.py or use a fresh study directory.')
     readiness=json.loads((root/'protocol/cpu-ready.json').read_text())
-    if readiness.get('shopping_protocol') != 'mage-webshop-full-context-v2':
-        raise RuntimeError('Missing MAGE Shopping CPU verification; prepare a fresh study directory')
+    if readiness.get('protocol') != 'mage-full-context-v3' or not (root/'.public-study-mage-full-context-v3').is_file():
+        raise RuntimeError('Missing v3 five-domain CPU verification; prepare a fresh study directory')
     for rel, digest in readiness['files'].items():
         with (root / rel).open('rb') as source:
             h = hashlib.sha256()
@@ -78,20 +97,45 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4):
     if docker('image', 'inspect', '--format', '{{.Id}}', image) != image:
         raise RuntimeError('The prepared Docker image is unavailable')
     with ExitStack() as stack:
-        cards=select(ids);uuids=[g['uuid'] for g in cards]
+        selected_ids = ids + ([embedding_gpu] if embedding_gpu is not None else [])
+        cards=select(selected_ids);uuids=[g['uuid'] for g in cards]
         for uid in sorted(uuids):
             f=stack.enter_context((lock_root/uid).open('a'))
             fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         time.sleep(3)
-        if [g['uuid'] for g in select(ids)]!=uuids:raise RuntimeError('GPU selection changed')
+        if [g['uuid'] for g in select(selected_ids)]!=uuids:raise RuntimeError('GPU selection changed')
         now=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-        model_port=port();shop_port=port()
-        while shop_port==model_port:shop_port=port()
+        from urllib.parse import urlsplit
+        from formal_sandbox import broker
+        broker_socket = stack.enter_context(broker(root, image))
+        taken = {urlsplit(provided_url).port} if provided_url else set()
+        def next_port():
+            while True:
+                candidate = port()
+                if candidate not in taken:
+                    taken.add(candidate)
+                    return candidate
+        model_port, shop_port = next_port(), next_port()
+        embed_port = None if provided_url else next_port()
+        embed_url = provided_url or f"http://127.0.0.1:{embed_port}/v1/embeddings"
         ref='-tp4' if reference_tp4 else ''
-        with (root/'logs'/f'{now}-hardware.json').open('x') as log:json.dump({'image':image,'cards':cards,'tp':tp,'model_port':model_port,'shop_port':shop_port},log,indent=2)
-        name=f'memoryarena-mage-webshop-v2-{os.getuid()}'+ref
+        hardware = dict(image=image, actor_cards=cards[:tp], tp=tp, model_port=model_port, shop_port=shop_port,
+                        embedding_cards=cards[tp:], embedding_url=embed_url)
+        with (root/'logs'/f'{now}-hardware.json').open('x') as log: json.dump(hardware,log,indent=2)
+        name=f'memoryarena-mage-v3-{os.getuid()}'+ref
         cmd=['create','--name',name,'--network','host','--shm-size','16g','--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL','--security-opt','no-new-privileges','--gpus','"device='+','.join(uuids)+'"','-v',f'{root}:/study','-v',f'{root}/repos/MemoryArena:/workspace/MemoryArena:ro','-v',f'{root}/repos/MAGE:/workspace/MAGE:ro','-v',f'{model}:/model:ro','--workdir','/workspace/MAGE']
-        for k,v in dict(TP=tp,MODEL_PORT=model_port,SHOP_PORT=shop_port,LAUNCH_ID=now,EXPERIMENT_OUTPUT='/study/runs/mage-webshop-full-context-v2'+ref,MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-mage-webshop-v2'+ref+'.json',NVIDIA_VISIBLE_DEVICES=','.join(uuids),USER='runner',LOGNAME='runner').items():cmd+=['-e',f'{k}={v}']
+        env = dict(TP=tp, MODEL_PORT=model_port, SHOP_PORT=shop_port, LAUNCH_ID=now,
+                   EXPERIMENT_OUTPUT='/study/runs/mage-full-context-v3'+ref,
+                   MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-mage-full-context-v3'+ref+'.json',
+                   MAGE_SEARCH_LIVE_RECEIPT='/study/protocol/mage-search-live'+ref+'.json',
+                   MAGE_CODE_SOCKET='/study/'+str(broker_socket.relative_to(root)),
+                   MEMORYARENA_SEARCH_QWEN_RESCORE=int(qwen_rescore),
+                   ACTOR_GPU_UUIDS=','.join(uuids[:tp]), VLLM_EMBEDDING_URL=embed_url,
+                   MAGE_EMBEDDING_SOURCE='provided-local' if provided_url else 'managed',
+                   NVIDIA_VISIBLE_DEVICES=','.join(uuids), USER='runner', LOGNAME='runner')
+        if embedding_gpu is not None:
+            env.update(EMBED_GPU_UUID=uuids[tp], EMBED_PORT=embed_port)
+        for k,v in env.items():cmd+=['-e',f'{k}={v}']
         label=f'org.memoryarena.fullcontext.launch={now}'
         commands = cmd + ['--label', label, '--entrypoint', 'bash', image, '/study/deploy/run-inside.sh']
         supervise(commands, label, uuids)

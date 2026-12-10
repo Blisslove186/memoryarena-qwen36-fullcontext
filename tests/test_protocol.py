@@ -7,11 +7,48 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from full_context.actor_client import Context, ProtocolError, WindowExhausted
+from full_context.adapters.mage_react import render_history
 from full_context.runner import rescore_search, run_chain, load
 from full_context.scoring import summarize
+from full_context.traces import atomic
+from full_context.verification import verify_stage
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_search_react_payload_and_engineering_history_gate(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            folder = output / "smoke/search/7"
+            ctx = Context(folder / "attempt-fixture", ["0", "1"], 30)
+            payloads = []
+            final = 'Finish[{"response": "wrong but visible"}]'
+
+            def post(url, payload):
+                if url.endswith("/tokenize"):
+                    return {"count": 1, "tokens": [42], "max_model_len": 131072}
+                payloads.append(payload)
+                return {
+                    "usage": {"prompt_tokens": 1, "total_tokens": 2},
+                    "prompt_token_ids": [42],
+                    "choices": [{"message": {"content": final, "reasoning": "hidden"}}],
+                }
+
+            ctx._post = post
+            trace = "Initial question\nAction:" + final + "\nObservation: wrong but visible\n"
+            for index, history in enumerate(([], [trace])):
+                ctx.begin(str(index))
+                prefix = render_history(history)
+                prompt = f"[Role]\nResearch agent\n[Execution]\nTask:{prefix}Question {index}\nAction:"
+                ctx.ask_react(prompt, prefix, "", thinking=False)
+                ctx.end(str(index), "wrong but visible", mage_react_trace=trace)
+            atomic(folder / "submissions.json", {"actor_attempt": ctx.directory.name})
+            manifest = {"domains": {"search": {"smoke": ["7"]}}}
+            verify_stage(manifest, "smoke", output)
+            self.assertIn(trace, payloads[1]["messages"][1]["content"])
+            self.assertNotIn("hidden", payloads[1]["messages"][1]["content"])
+            self.assertEqual(payloads[1]["chat_template_kwargs"], {"enable_thinking": False})
+            self.assertEqual(payloads[1]["max_completion_tokens"], 65536)
+
     def test_search_dual_scoring_reuses_primary_attempt_and_submissions(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -27,9 +64,9 @@ class ProtocolTests(unittest.TestCase):
                     ctx.begin(subtask)
                     ctx.end(subtask, {"answer": f"Exact Answer: answer {subtask}"})
 
-            def score(ctx, task_id, submissions, *, mode="qwen"):
+            def score(ctx, task_id, submissions, *, mode="mage-match"):
                 scores.append((mode, submissions))
-                return {"scorer": mode, "outcomes": {"0": 1, "1": int(mode == "qwen")}}
+                return {"scorer": mode, "outcomes": {"0": 1, "1": int(mode == "mage-match")}}
 
             def metadata(chain_ids):
                 return {
@@ -42,12 +79,12 @@ class ProtocolTests(unittest.TestCase):
             primary_before = (folder / "result.json").read_bytes()
             saved_before = (folder / "submissions.json").read_bytes()
             with patch("full_context.runner.adapter", return_value=search):
-                rescore_search(manifest, "formal", root, "mage-match")
-                rescore_search(manifest, "formal", root, "mage-match")
+                rescore_search(manifest, "formal", root, "qwen")
+                rescore_search(manifest, "formal", root, "qwen")
             primary = load(folder / "result.json")
-            secondary = load(folder / "score-mage-match.json")
+            secondary = load(folder / "score-qwen.json")
             self.assertEqual(actor_calls, ["7"])
-            self.assertEqual([mode for mode, _ in scores], ["qwen", "mage-match"])
+            self.assertEqual([mode for mode, _ in scores], ["mage-match", "qwen"])
             self.assertEqual(scores[0][1], scores[1][1])
             self.assertEqual(primary["actor_attempt"], secondary["actor_attempt"])
             self.assertEqual(
@@ -189,8 +226,8 @@ class ProtocolTests(unittest.TestCase):
             "two": {"outcomes": {"0": 0, "1": 0, "2": 0}},
         }
         full = summarize("math", cohorts, data)
-        self.assertEqual(full["PS"], 0.5)
-        self.assertEqual(full["micro_PS"], 0.25)
+        self.assertEqual(full["PS"], 0.25)
+        self.assertEqual(full["macro_PS"], 0.5)
         del data["two"]
         partial = summarize("math", cohorts, data)
         self.assertIsNone(partial["PS"])

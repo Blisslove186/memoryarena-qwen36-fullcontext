@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from full_context.actor_client import Context, ProtocolError
-from full_context.runner import SHOPPING_PROTOCOL, check_output_protocol
+from full_context.runner import PROTOCOL_VERSION, SHOPPING_PROTOCOL, check_output_protocol
 from full_context.scoring import summarize
 from full_context.traces import atomic
 from full_context.verification import verify_stage
@@ -110,12 +110,14 @@ class WebShopProtocolTests(unittest.TestCase):
             root = Path(temp)
             check_output_protocol(root, require_existing=False)
             (root / "formal").mkdir()
-            with self.assertRaisesRegex(RuntimeError, "missing v2"):
+            with self.assertRaisesRegex(RuntimeError, "missing v3"):
                 check_output_protocol(root, require_existing=False)
             atomic(root / "protocol.json", {"shopping_protocol": "old"})
-            with self.assertRaisesRegex(RuntimeError, "different Shopping"):
+            with self.assertRaisesRegex(RuntimeError, "different experiment"):
                 check_output_protocol(root, require_existing=True)
-            atomic(root / "protocol.json", {"shopping_protocol": SHOPPING_PROTOCOL})
+            atomic(root / "protocol.json", {
+                "version": PROTOCOL_VERSION, "shopping_protocol": SHOPPING_PROTOCOL,
+            })
             check_output_protocol(root, require_existing=True)
 
 

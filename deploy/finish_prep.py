@@ -8,7 +8,7 @@ from pathlib import Path
 BASE = Path('/study')
 INPUTS = [
     'protocol/deployment.json', 'protocol/model-verified.json', 'deploy/check_weights.py', 'deploy/model-files.json',
-    'protocol/manifest.json', 'protocol/search-probe.json', 'protocol/bm25-index.json',
+    'protocol/manifest.json', 'protocol/mage-search-cpu.json', 'protocol/formal-sandbox-cpu.json',
     'protocol/travel-live-control.json', 'protocol/mage-webshop-control.json',
     'logs/protocol-tests.txt', 'logs/final-worker-tests.txt', 'envs/actor/.verified',
     'logs/vllm-cli-schema.json', 'logs/vllm-freeze.txt', 'logs/bench-freeze.txt',
@@ -18,6 +18,9 @@ INPUTS = [
     'assets/search-runtime/references.jsonl', 'assets/mage-webshop-reference.py',
     'assets/mage-webshop-v2/build.json', 'deploy/mage_webshop_server.py', 'deploy/mage_webshop_probe.py',
     'deploy/build_mage_webshop.py', 'deploy/fetch_mage_webshop_reference.py', 'deploy/assets/shop.json',
+    'deploy/assets/mage-travel.json', 'deploy/assets/mage-search-index.json', 'deploy/assets/mage-embedding.json',
+    'deploy/formal_sandbox.py', 'deploy/check_formal_sandbox.py', 'deploy/mage_search_probe.py',
+    'deploy/search-python.sh', 'deploy/travel_probe.py', 'deploy/worker-env.sh', 'deploy/prepare-inside.sh',
     'logs/shop-legacy-freeze.txt', 'deploy/shop-legacy-python.sh',
 ]
 
@@ -39,6 +42,13 @@ def file_digest(path):
 def main():
     checks = INPUTS.copy()
     checks.extend(str(path.relative_to(BASE)) for path in sorted((BASE / 'code/full_context').rglob('*.py')))
+    checks.extend(str(path.relative_to(BASE)) for path in sorted((BASE / 'code/tests').glob('test_*.py')))
+    for group in ('mage-search-index', 'mage-embedding', 'mage-travel'):
+        spec = record('deploy/assets/' + group + '.json')
+        for asset in spec['items']:
+            rel = 'assets/' + group + '/' + asset['member']
+            verified((BASE/rel).stat().st_size == asset['bytes'], 'truncated v3 asset: ' + rel)
+            checks.append(rel)
     verified('code/full_context/runner.py' in checks, 'missing benchmark worker code')
     shop_worker = '/study/envs/bench/bin/python'
     service = '/study/deploy/shop-legacy-python.sh'
@@ -72,20 +82,29 @@ def main():
     blocks = re.split(r'^=== (test_\w+) ===$', (BASE / 'logs/final-worker-tests.txt').read_text(), flags=re.M)
     tests = dict(zip(blocks[1::2], blocks[2::2]))
     required = {'test_protocol', 'test_reasoning_search', 'test_gpu_supervisor', 'test_shopping_travel',
-                'test_search_comparison', 'test_shopping_reference', 'test_webshop_protocol'}
-    verified(required == set(tests) and all(re.search(r'Ran [1-9]\d* tests? in ', tests[k])
-             and re.search(r'^OK$', tests[k], flags=re.M) for k in required), 'v2 integration tests failed or absent')
+                'test_search_comparison', 'test_shopping_reference', 'test_webshop_protocol',
+                'test_search_mage', 'test_mage_travel_reasoning', 'test_formal_sandbox'}
+    verified(required <= set(tests) and set(tests) == {p.stem for p in (BASE/'code/tests').glob('test_*.py')}
+             and all(re.search(r'Ran [1-9]\d* tests? in ', body) and re.search(r'^OK$', body, flags=re.M)
+                     for body in tests.values()), 'v3 integration tests failed, skipped or absent')
     verified((BASE / 'logs/protocol-tests.txt').read_text().strip().endswith('OK'), 'protocol integration tests failed')
-    search = record('protocol/search-probe.json')
-    verified(search['canonical_references_matched'] == 221 and search['snippet_reproduced'], 'search index or canonical reference probe failed')
-    verified(record('protocol/bm25-index.json')['documents'] == 100195, 'unexpected retrieval corpus size')
+    search = record('protocol/mage-search-cpu.json')
+    verified(search['backend'] == 'mage-hybrid' and search['live'] is False and search['dimensions'] == 4096
+             and search['documents'] == 100195 and len(search['sparse_control']) == 6, 'hybrid CPU control failed')
+    verified(file_digest(BASE/'assets/search-runtime/references.jsonl') ==
+             '30f47bc2b28652c9a62611cc66713688fb45fd6dae97bff80c14df7fcce304a0', 'canonical references differ')
+    sandbox = record('protocol/formal-sandbox-cpu.json')
+    verified(sandbox['isolation_checked'] and sandbox['arithmetic_checked']
+             and sandbox['image_id'] == record('protocol/deployment.json')['image_id'], 'formal tool control failed')
     shopping = record('protocol/mage-webshop-control.json')
     verified(shopping['protocol'] == 'mage-webshop-full-context-v2' and
              shopping['scorer_controls'] == {'matching': 1, 'nonmatching': 0}
              and shopping['separate_sessions'] and shopping['matching_asin'] != shopping['nonmatching_asin']
              and shopping['search_result_count'] > 0, 'native MAGE shopping controls failed')
-    travel = record('protocol/travel-live-control.json')['scorer_control']
-    verified(len(travel['outcomes']) == 8 and sum(travel['outcomes'].values()) == 1, 'travel scorer control failed')
+    travel = record('protocol/travel-live-control.json')
+    verified(travel['protocol'] == 'mage-travel-v3' and travel['groups_mapped'] == 270 and travel['separate_sessions']
+             and set(travel['positive'].values()) == {1} and 0 in travel['empty'].values()
+             and travel['forced_zero'] and travel['missing_unscored'], 'MAGE Travel controls failed')
     repos = {'MemoryArena': '6cd9de14b71915e39ac742a20dc33785e14b6aab', 'MAGE': '868e36bd3bdb378250f2f7457af5960193c9598c'}
     for repo, rev in repos.items():
         verified((BASE / 'repos' / repo / '.ready').read_text().strip() == rev, 'repository version changed: ' + repo)
@@ -96,6 +115,7 @@ def main():
     verified(Path(service).is_file(), 'missing selected service executable')
     receipt = {
         'scope': 'prepared and CPU verified; requires live smoke with idle GPUs',
+        'protocol': 'mage-full-context-v3',
         'files': {path: file_digest(BASE / path) for path in checks},
         'shopping_protocol': 'mage-webshop-full-context-v2',
         'model_shards': shards,

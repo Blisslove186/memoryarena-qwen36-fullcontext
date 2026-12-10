@@ -1,4 +1,4 @@
-"""Extend the formal roster by domain while keeping the engineering IDs frozen."""
+"""Freeze full Search and the previous stratified rosters for the other domains."""
 
 import hashlib
 import json
@@ -28,13 +28,14 @@ SOURCES = {
 def freeze():
     root = Path(os.environ["MEMORYARENA_TASKS_DIR"])
     manifest = {
-        "schema": 1,
+        "schema": 2,
         "sources": SOURCES,
         "actor": MODEL,
         "revision": REVISION,
         "sampling": (
             "numeric ascending IDs; Python Random(seed string, version=2); preserve "
-            "initial formal and engineering draws, then sample remaining chains without replacement"
+            "initial formal and engineering draws, then sample remaining chains without replacement; "
+            "Search formal covers the complete official roster with fresh attempts"
         ),
         "formal_fraction": FORMAL_FRACTION,
         "domains": {},
@@ -54,6 +55,8 @@ def freeze():
         remaining = [tid for tid in ids if tid not in selected]
         take = round(total * FORMAL_FRACTION)
         formal.extend(rng.sample(remaining, take - initial))
+        if domain == "search":
+            formal = ids
         sub_ids = {}
         for tid in ids:
             questions = by_id[tid]["questions"]

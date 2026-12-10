@@ -1,4 +1,4 @@
-"""Run Shopping under its own dependency set while the parent holds the run lock."""
+"""Run a domain in its isolated dependency environment under the parent run lock."""
 
 import json
 import sys
@@ -8,7 +8,8 @@ from .runner import run_domain
 
 if __name__ == "__main__":
     job = json.load(sys.stdin)
-    if job["name"] != "shopping" or job["de"] != freeze()["domains"]["shopping"]:
-        raise ValueError("invalid frozen Shopping job")
+    domain = job["name"]
+    if domain not in ("shopping", "search") or job["de"] != freeze()["domains"][domain]:
+        raise ValueError("invalid frozen domain job")
     job["output"] = Path(job["output"])
     run_domain(**job)

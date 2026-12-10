@@ -18,6 +18,12 @@ class ProtocolError(RuntimeError):
     pass
 
 
+def assert_react_prompt(prompt, history, current_trace):
+    _, execution, body = prompt.partition("\n[Execution]\nTask:")
+    if not execution or not body.startswith(history) or not body.endswith(current_trace + "Action:"):
+        raise ProtocolError("MAGE ReAct prompt lost part of the visible history")
+
+
 def assert_mage_webshop_prompt(messages, prior_traces, action_chain_text):
     """Check the actual MAGE message layout and untruncated history."""
     if (
@@ -53,6 +59,7 @@ class Context:
         self.active = None
         self.steps = 0
         self.last_finish_reason = None
+        self.last_judge_unavailable = False
         self.totals = {"actor": 0, "judge": 0}
         self.base = os.getenv("ACTOR_BASE_URL", "http://127.0.0.1:8004/v1").rstrip("/")
         self.http = build_opener(ProxyHandler({}))
@@ -63,6 +70,7 @@ class Context:
         if kind in {
             "begin",
             "end",
+            "mage_action",
             "skipped_window",
             "travel_tool",
             "shopping_step",
@@ -149,10 +157,27 @@ class Context:
         )
         return (visible.get("content") or "").strip()
 
+    def ask_react(self, prompt, history, current_trace, *, thinking):
+        if self.active is None or self.steps >= self.step_limit:
+            raise ProtocolError("MAGE action requested outside the subtask budget")
+        assert_react_prompt(prompt, history, current_trace)
+        self.steps += 1
+        messages = [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": prompt},
+        ]
+        visible = self._completion(
+            messages, None, judge=False, thinking=thinking,
+            mage_history={"previous": history, "current_action_chain": current_trace},
+        )
+        return (visible.get("content") or "").strip()
+
     def judge(self, messages, *, subtask=None):
+        self.last_judge_unavailable = False
         try:
             msg = self._completion(messages, None, judge=True, subtask=subtask)
         except (OSError, json.JSONDecodeError, ProtocolError) as error:
+            self.last_judge_unavailable = True
             # The score adapters interpret an empty verdict as missing. Keep
             # scoring the other subtasks in this chain against the same submissions.
             self.event(
@@ -168,13 +193,14 @@ class Context:
         return self._completion(messages, None, judge=False, nested=True)
 
     def _completion(
-        self, messages, tools, judge, nested=False, subtask=None, mage_history=None
+        self, messages, tools, judge, nested=False, subtask=None, mage_history=None,
+        thinking=True,
     ):
         args = {
             "model": MODEL,
             "messages": messages,
             "chat_template_kwargs": {
-                "enable_thinking": True,
+                "enable_thinking": thinking,
                 "preserve_thinking": False,
             },
         }
@@ -206,9 +232,10 @@ class Context:
         body = {**args, budget_field: budget, "return_token_ids": True}
         if judge:
             body.update(temperature=0, top_p=1, seed=2026)
-        evidence = (
-            {} if mage_history is None else {"mage_webshop_history": mage_history}
-        )
+        evidence = {}
+        if mage_history is not None:
+            field = "mage_react_history" if "previous" in mage_history else "mage_webshop_history"
+            evidence[field] = mage_history
         self.event(
             kind + "_request",
             active_subtask=target,

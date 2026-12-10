@@ -207,9 +207,10 @@ def _write_tsv(path, rows):
 
 
 def write_comparison(
-    stage_dir, expected, primary_file, secondary_file, *, metadata=None
+    stage_dir, expected, primary_file, secondary_file, *, metadata=None,
+    scorers=("qwen", "mage-match"),
 ):
-    """Compare Qwen (primary) and MAGE (secondary) score JSONs for frozen Search IDs.
+    """Compare two score JSONs on the same submissions for frozen Search IDs.
 
     Filenames are basenames including .json. Optional metadata maps chain ID ->
     subtask ID -> question, primary_reference, secondary_reference. All artifact
@@ -245,7 +246,7 @@ def write_comparison(
             raise ValueError(
                 f"Saved actor submissions disagree with manifest in {base}"
             )
-        for result, name in zip(results, ("qwen", "mage-match")):
+        for result, name in zip(results, scorers):
             if result is None:
                 continue
             if (
@@ -341,8 +342,8 @@ def write_comparison(
             }
         )
     summary = {
-        "primary": "qwen",
-        "secondary": "mage-match",
+        "primary": scorers[0],
+        "secondary": scorers[1],
         "primary_file": primary_file,
         "secondary_file": secondary_file,
         "subtasks": _counts(rows),

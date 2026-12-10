@@ -4,6 +4,30 @@ umask 077
 source /study/deploy/runtime.sh
 actor=/study/envs/actor/bin/python
 prefix="/study/logs/${LAUNCH_ID:?}"
+children=()
+cleanup_services() {
+    if (( ${#children[@]} )); then
+        kill "${children[@]}" 2>/dev/null || true
+        wait "${children[@]}" 2>/dev/null || true
+    fi
+}
+trap cleanup_services EXIT
+trap 'exit 143' TERM INT
+export CUDA_VISIBLE_DEVICES="${ACTOR_GPU_UUIDS:?}"
+if [[ "$MAGE_EMBEDDING_SOURCE" == managed ]]; then
+    CUDA_VISIBLE_DEVICES="${EMBED_GPU_UUID:?}" "$actor" -m vllm.entrypoints.cli.main serve /study/assets/mage-embedding \
+        --served-model-name Qwen/Qwen3-Embedding-8B --host 127.0.0.1 --port "${EMBED_PORT:?}" \
+        --gpu-memory-utilization 0.92 --max-model-len 40960 >"$prefix-embedding.log" 2>&1 &
+    embed_pid=$!
+    children+=("$embed_pid")
+    for i in $(seq 1 600); do
+        kill -0 "$embed_pid" || { tail -60 "$prefix-embedding.log"; exit 1; }
+        if curl --noproxy '*' -fsS --max-time 4 "${VLLM_EMBEDDING_URL%/embeddings}/models" >/dev/null; then break; fi
+        sleep 3
+    done
+fi
+# Only this bounded qualification makes live Search calls before the actor sequence starts.
+timeout 10m "$MEMORYARENA_SEARCH_PYTHON" /study/deploy/mage_search_probe.py --live --output "$MAGE_SEARCH_LIVE_RECEIPT" >"$prefix-search-probe.log" 2>&1
 "$actor" - <<'PY'
 import importlib.metadata as md,json,os,sys,torch
 from pathlib import Path
@@ -23,11 +47,10 @@ assert actual==expect,actual
 PY
 "$actor" -m vllm.entrypoints.cli.main serve /model --served-model-name Qwen/Qwen3.6-27B --host 127.0.0.1 --port "$MODEL_PORT" --dtype bfloat16 --tensor-parallel-size "$TP" --data-parallel-size 1 --gpu-memory-utilization 0.94 --max-model-len 131072 --reasoning-parser qwen3 --language-model-only --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser qwen3_coder --generation-config auto >"$prefix-vllm.log" 2>&1 &
 model_pid=$!
+children+=("$model_pid")
 "$MEMORYARENA_SHOP_SERVICE_PYTHON" /study/deploy/mage_webshop_server.py --port "$SHOP_PORT" >"$prefix-shopping.log" 2>&1 &
 shopping_pid=$!
-cleanup_services() { kill "$model_pid" "$shopping_pid" 2>/dev/null || true; wait "$model_pid" "$shopping_pid" 2>/dev/null || true; }
-trap cleanup_services EXIT
-trap 'exit 143' TERM INT
+children+=("$shopping_pid")
 "$bp" - "$model_pid" "$shopping_pid" "$prefix-vllm.log" <<'PY'
 import json,sys,time,os,urllib.request
 from pathlib import Path
@@ -54,9 +77,16 @@ receipt['shopping_service_python']=os.environ['MEMORYARENA_SHOP_SERVICE_PYTHON']
 receipt['shopping_worker_python']=os.environ['MEMORYARENA_SHOP_PYTHON']
 import hashlib
 receipt['cpu_readiness_sha256']=hashlib.sha256(Path('/study/protocol/cpu-ready.json').read_bytes()).hexdigest()
+receipt['protocol']='mage-full-context-v3'
+receipt['search_live_sha256']=hashlib.sha256(Path(os.environ['MAGE_SEARCH_LIVE_RECEIPT']).read_bytes()).hexdigest()
+receipt['code_executor']='per-call offline Docker CPU container'
 p=Path(os.environ['MEMORYARENA_SERVICE_RECEIPT'])
 if p.exists() and json.loads(p.read_bytes())!=receipt:raise RuntimeError('immutable service settings mismatch')
 if not p.exists():p.write_text(json.dumps(receipt,indent=2)+'\n')
 PY
 cd /workspace/MAGE
 "$bp" -m full_context.runner sequence --manifest /study/protocol/manifest.json --output "$EXPERIMENT_OUTPUT" >"$prefix-eval.log" 2>&1
+if [[ "${MEMORYARENA_SEARCH_QWEN_RESCORE:-0}" == 1 ]]; then
+    MEMORYARENA_SEARCH_SCORER=qwen "$MEMORYARENA_SEARCH_PYTHON" -m full_context.runner rescore \
+        --manifest /study/protocol/manifest.json --output "$EXPERIMENT_OUTPUT" >"$prefix-rescore.log" 2>&1
+fi

@@ -46,11 +46,6 @@ def summarize(domain, expected, results, fully_scored_metric=None):
     scored = [v for v in all_scores if v is not None]
     resolved = [v for v in successes if v is not None]
     micro = average(scored) if len(scored) == ns else None
-    ps = micro
-    aggregation = "micro_subtasks"
-    if domain in ("math", "physics"):
-        ps = average(tasks) if len(scored) == ns else None
-        aggregation = "macro_chain"
     rate = average(resolved) if len(resolved) == nc else None
     out = dict(
         expected_chains=nc,
@@ -60,8 +55,8 @@ def summarize(domain, expected, results, fully_scored_metric=None):
         passed_subtasks=sum(scored),
         successful_chains=sum(resolved),
         SR=rate,
-        PS=ps,
-        PS_aggregation=aggregation,
+        PS=micro,
+        PS_aggregation="micro_subtasks",
         scorer=sorted(scorers),
         SR_bounds=[sum(resolved) / nc, (sum(resolved) + nc - len(resolved)) / nc],
         micro_PS_bounds=[sum(scored) / ns, (sum(scored) + ns - len(scored)) / ns],
@@ -70,12 +65,18 @@ def summarize(domain, expected, results, fully_scored_metric=None):
         if len(judges) == nc
         else None,
     )
-    if aggregation != "micro_subtasks":
-        out["micro_PS"] = micro
+    if domain in ("math", "physics"):
+        out["macro_PS"] = average(tasks) if len(scored) == ns else None
+        out["mage_keyword_scores"] = alternative_metrics(
+            expected, results, "mage_outcomes", whole_chain=False,
+        )
     if domain == "travel":
         out.update(
             sPS=average(slots) if len(scored) == ns else None,
             groups_with_scored_constraints=len(slots),
+            memoryarena_legacy_scores=alternative_metrics(
+                expected, results, "legacy_outcomes", whole_chain=True,
+            ),
         )
     if domain == "shopping":
         out["mean_environment_reward"] = (
@@ -87,3 +88,19 @@ def summarize(domain, expected, results, fully_scored_metric=None):
             mean_search_calls=average(searches) if len(searches) == nc else None,
         )
     return out
+
+
+def alternative_metrics(expected, results, field, *, whole_chain):
+    chains, subtasks = [], []
+    for chain_id, ids in expected.items():
+        outcomes = results.get(chain_id, {}).get(field, {})
+        values = [outcomes.get(i) for i in ids]
+        subtasks.extend(values)
+        success = (0 if 0 in values else 1 if None not in values else None)
+        chains.append(success if whole_chain else values[-1])
+    return {
+        "SR": average(chains) if None not in chains else None,
+        "PS": average(subtasks) if None not in subtasks else None,
+        "scored_subtasks": sum(score is not None for score in subtasks),
+        "expected_subtasks": len(subtasks),
+    }

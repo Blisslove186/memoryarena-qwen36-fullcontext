@@ -1,0 +1,12 @@
+{
+  "name": "mage-travel",
+  "revision": "c0edcef5486863c597a7a070c0fa1860430c6343",
+  "items": [
+    {
+      "member": "train.csv",
+      "url": "https://huggingface.co/datasets/osunlp/TravelPlanner/resolve/c0edcef5486863c597a7a070c0fa1860430c6343/train.csv",
+      "bytes": 1306372,
+      "git_oid": "bc966af566d88543552713c5f9ac33a9063a003b"
+    }
+  ]
+}

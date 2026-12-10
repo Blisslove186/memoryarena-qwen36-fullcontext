@@ -21,11 +21,9 @@ def get(item):
             os.replace(part,path);print('OK',group,spec['member'],spec['bytes'],flush=True);return
         if part.exists() and (rc==33 or part.stat().st_size>=spec['bytes']):part.unlink()
     raise RuntimeError(f"{group}/{spec['member']}")
-# The offline BM25 experiment needs the independently verified 221 references
-# in search-runtime/references.jsonl. Dense index/auxiliary resources may be
-# archived locally, but are intentionally outside the runtime prerequisites.
-required={'tasks','shop','travel','search-corpus','search-queries','formal'}
+required={'tasks','shop','search-queries','formal','mage-search-index','mage-travel','mage-embedding'}
 groups=sorted(p for p in (base/'deploy/assets').glob('*.json') if p.stem in required)
+if {p.stem for p in groups} != required: raise RuntimeError('Missing v3 asset manifests')
 items=[(g.stem,s) for g in groups for s in json.loads(g.read_bytes())['items']]
 # Task manifests, travel, and index first to unblock CPU integration.
 items.sort(key=lambda v:(v[0] not in ('tasks','travel','search-index'),v[1]['bytes']))
