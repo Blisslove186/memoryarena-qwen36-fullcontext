@@ -76,7 +76,7 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         if local.read_bytes() != (root / 'deploy' / source).read_bytes():
             raise RuntimeError('Checkout differs from staged preparation. Invoke the staged deploy/launch.py or use a fresh study directory.')
     readiness=json.loads((root/'protocol/cpu-ready.json').read_text())
-    if readiness.get('protocol') != 'mage-full-context-reference-v1' or not (root/'.public-study-mage-full-context-v3').is_file():
+    if readiness.get('protocol') != 'mage-full-context-reference-v2' or not (root/'.public-study-mage-full-context-v3').is_file():
         raise RuntimeError('Missing v3 five-domain CPU verification; prepare a fresh study directory')
     for rel, digest in readiness['files'].items():
         with (root / rel).open('rb') as source:
@@ -124,8 +124,8 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         name=f'memoryarena-mage-v3-{os.getuid()}'+ref
         cmd=['create','--name',name,'--network','host','--shm-size','16g','--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL','--security-opt','no-new-privileges','--gpus','"device='+','.join(uuids)+'"','-v',f'{root}:/study','-v',f'{root}/repos/MemoryArena:/workspace/MemoryArena:ro','-v',f'{root}/repos/MAGE:/workspace/MAGE:ro','-v',f'{model}:/model:ro','--workdir','/workspace/MAGE']
         env = dict(TP=tp, MODEL_PORT=model_port, SHOP_PORT=shop_port, LAUNCH_ID=now,
-                   EXPERIMENT_OUTPUT='/study/runs/mage-full-context-reference-v1'+ref,
-                   MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-mage-full-context-reference-v1'+ref+'.json',
+                   EXPERIMENT_OUTPUT='/study/runs/mage-full-context-reference-v2'+ref,
+                   MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-mage-full-context-reference-v2'+ref+'.json',
                    MAGE_SEARCH_LIVE_RECEIPT='/study/protocol/mage-search-live'+ref+'.json',
                    MAGE_CODE_SOCKET='/study/'+str(broker_socket.relative_to(root)),
                    ACTOR_GPU_UUIDS=','.join(uuids[:tp]), VLLM_EMBEDDING_URL=embed_url,

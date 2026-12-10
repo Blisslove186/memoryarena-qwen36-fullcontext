@@ -77,7 +77,7 @@ receipt['shopping_service_python']=os.environ['MEMORYARENA_SHOP_SERVICE_PYTHON']
 receipt['shopping_worker_python']=os.environ['MEMORYARENA_SHOP_PYTHON']
 import hashlib
 receipt['cpu_readiness_sha256']=hashlib.sha256(Path('/study/protocol/cpu-ready.json').read_bytes()).hexdigest()
-receipt['protocol']='mage-full-context-reference-v1'
+receipt['protocol']='mage-full-context-reference-v2'
 receipt['search_live_sha256']=hashlib.sha256(Path(os.environ['MAGE_SEARCH_LIVE_RECEIPT']).read_bytes()).hexdigest()
 receipt['code_executor']='per-call offline Docker CPU container'
 p=Path(os.environ['MEMORYARENA_SERVICE_RECEIPT'])

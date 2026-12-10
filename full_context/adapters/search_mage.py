@@ -5,7 +5,6 @@ from functools import lru_cache
 import inspect
 import json
 import os
-import re
 from textwrap import dedent
 from threading import Lock
 from types import SimpleNamespace
@@ -62,17 +61,17 @@ def role_and_constraint(agent):
     return prompts["role"], prompts["constraint"]
 
 
-def task_instruction(agent, questions, index, records):
-    """Reuse upstream wording with only submitted records and no rejected candidates."""
+def task_instruction(agent, questions, index):
+    """Use the upstream task wording with prior submissions available only in the trace."""
     tree = SimpleNamespace(
-        active_records=lambda: records,
-        active_steps=lambda: list(range(len(records))),
+        active_records=tuple,
+        active_steps=tuple,
         records={},
     )
     state = SimpleNamespace(
         full_question=questions[-1],
         subtask_answers=range(len(questions)),
-        subtask_goals=questions[:index],
+        subtask_goals=(),
         subtask_tree=tree,
     )
     context = SimpleNamespace(
@@ -82,13 +81,7 @@ def task_instruction(agent, questions, index, records):
         is_final_question=index == len(questions) - 1,
         _backtrace_context=[],
     )
-    instruction = agent._build_task_instruction(context)
-    instruction = instruction.replace(
-        " (you can Backtrace to a step to undo if needed)", ""
-    )
-    # The original step numbers identify nodes in the MAGE tree. Only the
-    # original sub-question IDs exist in this run.
-    return re.sub(r"(?m)^(  )\[Step \d+\] (Sub-Q \d+:)", r"\1\2", instruction)
+    return agent._build_task_instruction(context)
 
 
 def run(ctx, chain_id):
@@ -105,11 +98,11 @@ def run(ctx, chain_id):
         snippet_character_budget=env.snippet_max_chars,
         action_thinking=False,
     )
-    previous, records = [], []
+    previous = []
     for index in range(len(questions)):
         sub = str(index)
         ctx.begin(sub)
-        instruction = task_instruction(agent, questions, index, records)
+        instruction = task_instruction(agent, questions, index)
         ctx.event(
             "mage_search_task", original_goal=questions[index], instruction=instruction
         )
@@ -141,14 +134,10 @@ def run(ctx, chain_id):
             "cited_docids": cited,
             "corpus_valid_cited_docids": valid_cited,
         }
-        # Use the original goal once per historical fragment. The current
-        # upstream instruction already repeats the main question and compact
-        # prior-answer list; preserving that scaffolding again compounds it.
+        # Carry the goal and full action/observation trace, including Finish
+        # and its submitted citations, into every subsequent subtask.
         trace = questions[index] + "\n" + chain
         ctx.end(sub, submission, stop_reason=reason, mage_react_trace=trace)
-        records.append(
-            SimpleNamespace(subtask_idx=index, answer_text=answer, docids=valid_cited)
-        )
         previous.append(trace)
 
 

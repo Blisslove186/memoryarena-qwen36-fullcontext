@@ -40,7 +40,7 @@ class SearchScoreTests(unittest.TestCase):
     "requires pinned MAGE checkout and Search worker dependencies",
 )
 class NativeSearchTests(unittest.TestCase):
-    def test_react_visibility_citations_and_submissions(self):
+    def replay(self, first_answer, second_answer, docid, evidence):
         try:
             search.load_mage_module("websearch", "search_mage_agent")
         except ModuleNotFoundError as error:
@@ -48,13 +48,18 @@ class NativeSearchTests(unittest.TestCase):
                 self.skipTest(f"Search worker dependency missing: {error.name}")
             raise
         events, ends, requests = [], {}, []
+
+        def finish(answer, references):
+            response = f"answer: {answer}; docids: [{', '.join(references)}]"
+            return "Finish[" + json.dumps({"response": response}) + "]"
+
         script = iter(
             [
                 'search[{"query":"submitted keywords"}]',
-                'get_document[{"docid":"14"}]',
-                'Finish[{"response":"answer: first choice; docids: [14]"}]',
-                'Finish[{"response":"answer: different choice; docids: [14, 77, 914, bogus]"}]',
-                'Finish[{"response":"answer: final choice; docids: [14]"}]',
+                "get_document[" + json.dumps({"docid": docid}) + "]",
+                finish(first_answer, [docid]),
+                finish(second_answer, [docid, "77", "914", "bogus"]),
+                finish("final choice", [docid]),
             ]
         )
         ctx = SimpleNamespace(active=None, last_finish_reason="stop")
@@ -74,14 +79,14 @@ class NativeSearchTests(unittest.TestCase):
             document_lookups.append(docid)
             if docid == "914":
                 return json.dumps({"error": "unknown document"})
-            return json.dumps({"docid": docid, "text": "actual read"})
+            return json.dumps({"docid": docid, "text": evidence})
 
         env = SimpleNamespace(
             search_top_k=10,
             snippet_max_chars=512,
             search=lambda query: json.dumps(
                 [
-                    {"docid": "14", "snippet": "evidence stub"},
+                    {"docid": docid, "snippet": "evidence stub"},
                     {"docid": "77", "snippet": "another stub"},
                 ]
             ),
@@ -96,6 +101,12 @@ class NativeSearchTests(unittest.TestCase):
             patch.object(search, "load_rows", return_value={"42": row}),
         ):
             search.run(ctx, "42")
+        return events, ends, requests, document_lookups
+
+    def test_react_visibility_citations_and_submissions(self):
+        events, ends, requests, document_lookups = self.replay(
+            "first choice", "different choice", "14", "actual read"
+        )
         self.assertTrue(all(not request[-1] for request in requests))
         first_prompt = requests[0][1]
         self.assertIn("global objective", first_prompt)
@@ -119,6 +130,50 @@ class NativeSearchTests(unittest.TestCase):
             [event["name"] for kind, event in events if kind == "mage_action"
              and event["name"] in ("search", "get_document")], ["search", "get_document"]
         )
+
+    def test_static_instruction_is_independent_of_prior_submissions(self):
+        # Change the observed document and both earlier answers. This checks
+        # both the intermediate and final candidate-prompt branches.
+        variants = [
+            ("Harbor Ada", "Willow Ada", "74123", "the north map says willow"),
+            ("Mesa Pax", "Juniper Pax", "86432", "the west map says juniper"),
+        ]
+        static_instructions = {"1": [], "2": []}
+        histories = {"1": [], "2": []}
+        for first, middle, docid, evidence in variants:
+            _, ends, requests, _ = self.replay(first, middle, docid, evidence)
+            for sid in ("1", "2"):
+                with self.subTest(docid=docid, subtask=sid):
+                    _, prompt, history, current_trace, _ = next(
+                        request for request in requests if request[0] == sid
+                    )
+                    self.assertEqual(current_trace, "")
+                    _, delimiter, execution = prompt.partition("\n[Execution]\nTask:")
+                    self.assertTrue(delimiter)
+                    self.assertTrue(history and execution.startswith(history))
+                    static = execution[len(history):]
+                    histories[sid].append(history)
+                    static_instructions[sid].append(static.encode("utf-8"))
+                    self.assertIn("global objective", static)
+                    if sid == "1":
+                        self.assertIn("unseen later clue", static)
+                    self.assertTrue(static.endswith("Action:"))
+                    self.assertNotIn("current clue", static)
+                    for token in ("Answered sub-questions", "Your Answer:", "(docs:",
+                                  "current candidate", "prior candidate", "Rejected answers",
+                                  first, middle, docid, evidence):
+                        self.assertNotIn(token, static)
+                    for prior in range(int(sid)):
+                        self.assertIn(ends[str(prior)][1]["mage_react_trace"], history)
+                    for token in ("Action:search[", "Action:get_document[", "Observation:",
+                                  evidence, docid, "Action:Finish[", first):
+                        self.assertIn(token, history)
+                    if sid == "2":
+                        self.assertIn(middle, history)
+        for sid in ("1", "2"):
+            with self.subTest(subtask=sid):
+                self.assertNotEqual(*histories[sid])
+                self.assertEqual(*static_instructions[sid])
 
 
 if __name__ == "__main__":
