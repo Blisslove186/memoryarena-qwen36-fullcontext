@@ -7,8 +7,9 @@ python -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
 python deploy/check_weights.py /model protocol/model-verified.json
 bash deploy/repos.sh
 python /study/deploy/fetch_mage_webshop_reference.py /study/assets/mage-webshop-reference.py
-python -u deploy/assets.py
-
+python -u deploy/assets.py &
+assets_pid=$!
+trap 'kill "$assets_pid" 2>/dev/null || true' EXIT
 
 # Install uv into private experiment storage, without modifying the base image.
 if [[ ! -x /study/bootstrap/bin/uv ]]; then
@@ -22,6 +23,8 @@ bash deploy/actor-env.sh
 bash deploy/worker-env.sh
 bash deploy/bench-env.sh
 bash deploy/shop-legacy-env.sh
+wait "$assets_pid"
+trap - EXIT
 
 source /study/deploy/runtime.sh
 mkdir -p /study/assets/search-runtime

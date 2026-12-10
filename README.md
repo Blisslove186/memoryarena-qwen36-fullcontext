@@ -27,6 +27,8 @@ python3 deploy/launch.py 0,3 --embedding-gpu 4
 
 使用同一主机上已获准的 embedding 服务时，启动参数改为 `--embedding-url http://127.0.0.1:8001/v1/embeddings`。如服务器设有统一的协作 GPU 锁目录，使用 `GPU_LOCK_DIR` 指定该目录。
 
+准备脚本按分段下载大文件，断点恢复时复用已下载片段。8B embedding 权重可从固定的 ModelScope 镜像获取，合并后仍按 Hugging Face 固定快照的 SHA-256 校验。[权重文件清单](deploy/assets/mage-embedding.json)
+
 ## 结果文件
 
 默认结果目录为 `$STUDY_ROOT/runs/mage-full-context-v3/`。每条链的 `submissions.json` 记录当时的提交，`result.json` 记录判定和评分来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存原始请求、响应、动作和观察。工程阶段另存 `history-gate.json`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。如需要二次评分，启动时加 `--qwen-rescore`，评测完成后在同一批已保存的 Search 提交上生成本地 Qwen 评分、对照 JSON 和人工核查 TSV。

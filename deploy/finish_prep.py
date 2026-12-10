@@ -21,6 +21,7 @@ INPUTS = [
     'deploy/assets/mage-travel.json', 'deploy/assets/mage-search-index.json', 'deploy/assets/mage-embedding.json',
     'deploy/formal_sandbox.py', 'deploy/check_formal_sandbox.py', 'deploy/mage_search_probe.py',
     'deploy/search-python.sh', 'deploy/travel_probe.py', 'deploy/worker-env.sh', 'deploy/prepare-inside.sh',
+    'deploy/assets.py', 'deploy/prepare.sh',
     'logs/shop-legacy-freeze.txt', 'deploy/shop-legacy-python.sh',
 ]
 

@@ -38,6 +38,15 @@ def main():
     p.add_argument("receipt", type=Path)
     a = p.parse_args()
     spec = json.loads(SPEC.read_bytes())
+    if a.receipt.exists():
+        previous = json.loads(a.receipt.read_bytes())
+        if previous["revision"] == spec["revision"]:
+            try:
+                check(a.directory, spec, previous["files"])
+            except (OSError, ValueError):
+                pass
+            else:
+                return
     record = {"revision": spec["revision"], "files": check(a.directory, spec)}
     tmp = a.receipt.with_suffix(".tmp")
     tmp.write_text(json.dumps(record, indent=2) + "\n")
