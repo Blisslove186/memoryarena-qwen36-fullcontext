@@ -30,7 +30,7 @@ def response(text, count, generation):
 
 class MageBackendParityTests(unittest.TestCase):
     @patch("agentcore.llm.LLMBackend.time.sleep")
-    def test_reference_run_receives_system_prompt_and_retries_server_message(
+    def test_reference_run_receives_system_prompt_and_retries_confirmed_rate_limit(
         self, sleep
     ):
         from agentcore.llm.LLMBackend import VLLMLLM
@@ -50,7 +50,7 @@ class MageBackendParityTests(unittest.TestCase):
                     return rendered(2)
                 attempts.append(body)
                 if len(attempts) == 1:
-                    error = HTTPError(url, 500, "Server error", {}, None)
+                    error = HTTPError(url, 429, "Too Many Requests", {}, None)
                     error.response_body = '{"error":{"message":"Rate limit exceeded"}}'
                     raise error
                 result = response(" actual verdict ", 2, 3)

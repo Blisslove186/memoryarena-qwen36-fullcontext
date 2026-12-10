@@ -64,7 +64,7 @@ class ProtocolTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         verify_stage(manifest, "smoke", output)
 
-    def test_partial_scoring_retains_valid_verdict_and_actor_attempt(self):
+    def test_unexplained_missing_score_keeps_verdicts_and_blocks_resampling(self):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp)
             ids = ["1", "2"]
@@ -88,11 +88,13 @@ class ProtocolTests(unittest.TestCase):
             final = run_chain(adapter, folder, "9", ids, 30)
             self.assertEqual(actor_calls, ["9"])
             self.assertEqual(final["actor_attempt"], first["actor_attempt"])
-            self.assertEqual(final["outcomes"], {"1": 1, "2": 1})
+            self.assertEqual(final["outcomes"], {"1": 1, "2": None})
             self.assertEqual(final["verdict_attempts"]["1"], first["score_attempt"])
-            self.assertEqual(final["judge_tokens"], 20)
+            self.assertEqual(scoring_calls, ["9"])
+            self.assertEqual(final["judge_tokens"], 10)
 
-    def test_judge_transport_error_records_missing_verdict(self):
+    @patch("agentcore.llm.LLMBackend.time.sleep")
+    def test_judge_transport_error_records_missing_verdict(self, sleep):
         with TemporaryDirectory() as tmp:
             context = Context(tmp, ["1", "2"], 30)
             body = [{"role": "user", "content": "judge the submitted answer"}]
@@ -105,7 +107,9 @@ class ProtocolTests(unittest.TestCase):
             context._post = post
             self.assertEqual(context.judge(body, subtask="2"), "")
             with gzip.open(Path(tmp) / "trace.jsonl.gz", "rt", encoding="utf8") as log:
-                request, failure = (json.loads(line) for line in log)
+                request, *retries, failure = (json.loads(line) for line in log)
+            self.assertEqual([row["kind"] for row in retries], ["judge_transport_retry"] * 2)
+            self.assertEqual(sleep.call_count, 2)
             self.assertEqual(request["active_subtask"], "2")
             self.assertEqual(failure["kind"], "judge_unavailable")
             self.assertEqual(failure["active_subtask"], "2")
@@ -162,6 +166,11 @@ class ProtocolTests(unittest.TestCase):
                 raise RuntimeError("server rejected request")
             result = run_chain(SimpleNamespace(run=run), folder, "9", ["1", "2"], 30)
             self.assertIsNone(result)
+            status = json.loads((folder / "attempt-status.json").read_text())
+            self.assertEqual(status["status"], "blocked")
+            self.assertEqual(status["phase"], "actor")
+            self.assertIsNone(run_chain(SimpleNamespace(run=run), folder, "9", ["1", "2"], 30))
+            self.assertEqual(len(list(folder.glob("attempt-*/*trace.jsonl.gz"))), 1)
             self.assertFalse((folder / "result.json").exists())
             self.assertFalse((folder / "submissions.json").exists())
             self.assertTrue(list(folder.glob("attempt-*/trace.jsonl.gz")))

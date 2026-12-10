@@ -14,14 +14,16 @@ import traceback
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from .actor_client import Context
+from .actor_client import Context, RequestWindowRejected
+from .failures import retryable_infrastructure
 from .adapters.mage_webshop_source import COMMENT_SHA256, COMMENT_URL, reference_file
 from .manifest import DOMAINS, freeze
 from .scoring import reference_report
 from .traces import atomic
+from .webshop_exposure import write_stage_report
 
 STAGES = ("smoke", "validation", "formal")
-PROTOCOL_VERSION = "mage-full-context-reference-v4"
+PROTOCOL_VERSION = "mage-full-context-reference-v5"
 SEARCH_PROTOCOL = (
     "MAGE BrowseCompPlusEnv hybrid + mage-match @1, action thinking on, visible history only, "
     "static prompts omit Store instructions"
@@ -108,8 +110,19 @@ def run_chain(mod, folder, tid, ids, cap):
             raise RuntimeError(f"scored submissions changed for {tid}")
         if None not in previous["outcomes"].values():
             return previous
+    status_file = folder / "attempt-status.json"
+    status = load(status_file) if status_file.exists() else {}
+    if status.get("status") == "blocked":
+        return previous
+    if status.get("status") == "running" and not (status["phase"] == "actor" and saved):
+        # An interrupted process cannot tell us whether transport, a model
+        # decision, or something else caused the exit. Preserve that attempt.
+        atomic(status_file, {**status, "status": "blocked", "reason": "unconfirmed_interruption"})
+        return previous
     attempt = folder / ("attempt-" + uuid.uuid4().hex)
     ctx = Context(attempt, ids, cap)
+    state = {"chain_id": tid, "attempt": attempt.name, "phase": "score" if saved else "actor"}
+    atomic(status_file, {**state, "status": "running"})
     try:
         if not saved:
             ctx.event("chain_start", chain_id=tid, expected=ids)
@@ -128,6 +141,8 @@ def run_chain(mod, folder, tid, ids, cap):
             }
             atomic(actor_file, saved)
             saved_bytes = actor_file.read_bytes()
+            state["phase"] = "score"
+            atomic(status_file, {**state, "status": "running"})
         ctx.active = None
         ctx.source_directory = folder / saved["actor_attempt"]
         judged = mod.score(ctx, tid, saved["submissions"])
@@ -159,10 +174,24 @@ def run_chain(mod, folder, tid, ids, cap):
             "actor_usage": saved["actor_usage"],
         }
         atomic(score_file, result)
+        if None in outcomes.values():
+            atomic(status_file, {**state, "status": "blocked", "reason": "unscored_without_confirmed_fault"})
+        else:
+            atomic(status_file, {**state, "status": "complete"})
         return result
-    except Exception:
-        ctx.event("infrastructure_error", detail=traceback.format_exc())
-        return None
+    except Exception as error:
+        retry = retryable_infrastructure(error)
+        if retry:
+            reason = "confirmed_infrastructure_error"
+        elif isinstance(error, RequestWindowRejected):
+            reason = "context_window_rejected"
+        else:
+            reason = "unclassified_or_configuration_error"
+        failure = {**state, "status": "retryable" if retry else "blocked",
+                   "reason": reason, "error_type": type(error).__name__, "detail": str(error)}
+        atomic(status_file, failure)
+        ctx.event("attempt_failure", **failure, traceback=traceback.format_exc())
+        return previous
 
 
 def cohort(manifest, stage, output):
@@ -178,6 +207,8 @@ def cohort(manifest, stage, output):
         rows[domain] = reference_report(
             base / "mage-metrics", domain, ids, result_map[domain], *upstream_reporting()
         )
+        if domain == "shopping":
+            write_stage_report(base, ids)
     atomic(output / stage / "result-metrics.json", rows)
     summary = {
         "stage": stage,
@@ -225,10 +256,15 @@ def run_domain(de, stage, output, name):
             for job in concurrent.futures.as_completed(jobs):
                 result = job.result()
                 if result is None or None in result["outcomes"].values():
-                    failed.append(jobs[job])
+                    tid = jobs[job]
+                    status = load(output / stage / name / tid / "attempt-status.json")
+                    if status["status"] == "retryable":
+                        failed.append(tid)
+                    else:
+                        print(f"{stage}/{name}/{tid}: blocked ({status['reason']})", flush=True)
         pending = failed
         if pending:
-            print(f"{stage}/{name}: retrying errored tasks {sorted(pending)}", flush=True)
+            print(f"{stage}/{name}: retrying confirmed infrastructure failures {sorted(pending)}", flush=True)
 
 
 def run_stage(manifest, stage, output):
@@ -294,7 +330,7 @@ def main():
         server_meta = Path(
             os.getenv(
                 "MEMORYARENA_SERVICE_RECEIPT",
-                "/study/protocol/service-mage-full-context-reference-v4.json",
+                "/study/protocol/service-mage-full-context-reference-v5.json",
             )
         )
         if not server_meta.is_file():
@@ -309,6 +345,8 @@ def main():
             "context": 131072,
             "turn_output_cap": 65536,
             "workers": [1, 8, 8],
+            "retry_policy": "model format errors consume actor steps; retry only confirmed infrastructure failures",
+            "shopping_exposure": "offline source-to-request audit of native verdicts delivered to the actor",
             "search_protocol": SEARCH_PROTOCOL,
             "formal_actor_background": "current dataset step, prior background retained in its original trace",
             "search_backend": "mage-hybrid",
@@ -332,7 +370,7 @@ def main():
                 report = run_stage(actual, stage, out)
                 if not check_gate(report):
                     raise SystemExit(
-                        f"{stage}: unresolved infrastructure or judge coverage; inspect {out / stage}"
+                        f"{stage}: incomplete coverage; inspect chain attempt-status.json files under {out / stage}"
                     )
                 if stage in ("smoke", "validation"):
                     from .verification import verify_stage

@@ -26,6 +26,8 @@ class NativeFixture:
         elif command == "click[FIXTURE_ITEM]":
             self.sessions[session]["asin"] = "FIXTURE_ITEM"
             text = "[Buy Now]"
+        elif command == "click[42]":
+            text = "Size 42 selected."
         elif command == "click[Buy Now]":
             self.sessions[session]["reward"] = 1
             done, text = True, "PRIVATE_NUMERIC_RECEIPT"
@@ -35,6 +37,38 @@ class NativeFixture:
 
 
 class TestShoppingReference(unittest.TestCase):
+    @unittest.skipUnless(
+        Path(os.getenv("MAGE_WEBSHOP_SNIPPET", "/study/assets/mage-webshop-reference.py")).is_file(),
+        "requires pinned author comment asset",
+    )
+    def test_model_errors_do_not_finish_or_modify_the_shop_session(self):
+        source = reference._reference()
+        row = {
+            "id": 9,
+            "questions": ["*** GLOBAL RULES *** fixture\n" + "-" * 32 + "\nBuy the selected product"],
+            "answers": [{"target_asin": "FIXTURE_ITEM"}],
+        }
+        commands = iter([
+            'Finish[{"response":null}]', 'click[{"button":[]}]',
+            'search[{"product":"fixture"}]', 'click[{"button":"FIXTURE_ITEM"}]',
+            'click[{"button":42}]', 'click[{"button":"Buy Now"}]', 'Finish[{"response":"purchased"}]',
+        ])
+        prompts = []
+        def ask(messages, prior, *, action_chain_text):
+            prompts.append(messages[-1]["content"])
+            return next(commands)
+        with tempfile.TemporaryDirectory() as temp:
+            ctx = Context(temp, ["1"], 7)
+            ctx.ask_mage = ask
+            reference._run_reference(ctx, row, source, NativeFixture(), 7)
+            item = ctx.submissions["1"]
+        self.assertEqual((item["final_answer"], item["session_reward"]), ("purchased", 1))
+        self.assertEqual(len(prompts), 7)
+        self.assertIn('Finish[{"response": null}]', prompts[1])
+        self.assertIn("Wrong action parameters:", prompts[1])
+        self.assertIn('click[{"button": []}]', prompts[2])
+        self.assertIn("Size 42 selected.", prompts[5])
+
     def test_use_recorded_purchase_reward_not_just_visible_asin(self):
         row = {"answers": [{"target_asin": "A"}] * 2}
         submissions = {

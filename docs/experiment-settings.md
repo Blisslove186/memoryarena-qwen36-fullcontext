@@ -32,13 +32,15 @@
 
 ### @1、窗口与故障
 
-@1 指保留一次完成的正式链作答。模型答错、步数用完和正常生成的长度终止均保留。本实验不根据判错回滚较早答案。公开后端在指定的限流、超时、连接失败、OOM 和部分 5xx 服务错误下，每个请求最多尝试 3 次，间隔 30 秒；这与论文所说的最终 @2、@3 属于不同层次。原表 Full Context 各次如何触发、从哪里重试、怎样合并结果，作者尚未给出逐域实现。方法组的内部验证、回溯和 Shopping 特定样本的重试例外不能直接套用。[上游后端错误处理](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/LLMBackend.py#L141-L159) · [作者轮次说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052)
+@1 指每个正式任务保留一次模型作答。无法解析的动作、未知动作、无效参数和没有给出可用动作的响应，都属于当次模型行为。保存原始输出、解析状态与观察，占用一个动作步数；模型能在剩余步数内自行纠正。用尽步数按各域既有规则提交和计分。收到正常响应的 `finish_reason=length` 也留在该次记录。论文报告的 @2、@3 属于另外的尝试预算。[作者轮次说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052)
 
-固定输出预算导致服务拒收请求时，原始请求和错误会落盘。上游 `run_and_log` 与本实验均在域内循环重试发生异常的任务链，直到完成。已经完成的链和已经落盘的整链提交会复用；若中途异常、尚无整链提交，则从链首重新运行，并保留旧尝试。可持续复现的 HTTP 400 也可能使该域一直等候，需人工停止、检查服务响应；在完成前仍是覆盖缺失。正常生成返回的 `finish_reason=length` 单独保留。Math、Physics 原始裁判为服务异常定义了字符串回退，逐题标记。论文未披露这些失败发生率或最终报告前的手工处理。[本地评测入口](../full_context/runner.py) · [上游整链异常恢复](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/evaluate.py#L300-L350)
+自动重试须有可核实的临时故障证据，例如连接被拒绝或重置、传输超时、HTTP 408、429、502、503、504。模型请求沿用上游每次最多三次、间隔 30 秒的传输重试。重试用尽后，如仍是已确认的临时故障且整链提交尚未保存，调度器会将同一任务 ID 重新排队，保留每次轨迹。已有整链 `submissions.json` 时只对原提交评分。Math／Physics 的裁判对已确认的服务不可用仍可触发上游字符串回退，并逐题注明来源。超窗 HTTP 400、原因未明的 HTTP 500、配置错误、缺少原因的中断和未解释的评分缺失均保留为待核查，`attempt-status.json` 记录状态；单个题被标记后同阶段其他题仍可继续，覆盖不齐则暂停进入下一阶段。这收紧了上游 runner 对链级异常的重排范围。[故障分类](../full_context/failures.py) · [本地调度](../full_context/runner.py) · [上游异常恢复](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/evaluate.py#L300-L350)
 
 ## 五域交互与判分
 
 **WebShop。** 实际调用作者贴出的 Full Context 评测循环。每条购物链共用环境，每个产品目标使用独立会话和一个新 BaseAgent。提示包含当前商品、全局规则、探索多个候选和翻页比较的购物示例；静态示例共 19 对动作与观察。可见动作为 `Think`、`search`、`click`、`Finish`。此前产品目标和实际动作链按顺序回填。购买和 Finish 是两个事件。下单成功与否按环境会话 reward 判定，购买商品与目标 ASIN 匹配得 1。仅浏览正确 ASIN 不会产生购买分。引入本地服务端口、每链状态隔离和日志钩子，按固定商品库和 MAGE 全库索引配方构建索引；作者未公布生产索引的逐文件哈希。[作者参考代码](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7511917985) · [购物评分](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/webshop/WebShopEnv/web_agent_site/engine/goal.py#L344-L350) · [本地适配](../full_context/adapters/shopping_reference.py)
+
+**WebShop 购买判定的实际暴露。** 按作者实现原样展示终态页。离线从购物会话的实际购买和后续点击追溯到环境返回的 `Result: [Success]` 或 `Result: [False]`，再核对随后 actor 请求中可见的动作与观察，以及该请求的已验证响应。普通购买回执 `shopping is finished.` 只表示购买操作结束。报告分别统计原子题与后续子题的暴露，同一来源可同时计入这两类；区分只有环境生成、请求未验证、实际已送达模型。模型复述、静态示例和仅供离线评分的 reward 均不构成来源。阶段汇总使用已保存且轨迹可核验的 actor 尝试，列出覆盖量；其他执行尝试另列。逐链报告可追到来源步骤、目标请求与原始轨迹行号。这项观察不改变作者的页面、提示或 SR／PS。[离线核验实现](../full_context/webshop_exposure.py)
 
 **Travel。** 用原始任务 ID 按公开映射匹配 `train.csv`，每位旅客绑定独立会话，当前任务显式给出基础旅客的需求和固定行程。此前旅客的需求、搜索、候选、选择及回执通过历史传回。工具为 `RestaurantSearch`、`AccommodationSearch`、`SelectRestaurant`、`SelectHotel`、`CurrentCost`，另有 `Think`、`Finish`。动作真实写入环境，口头声明不改变行程。保留旅行角色、比较规则、示例中可执行的步骤，去掉要求使用 Store、Backtrace 和压缩记忆的提示。每位旅客按 MAGE `score_travelers` 对实际状态判分，只检查相对基础行程发生变化的交通、早餐、午餐、晚餐和住宿槽，并作规范化精确比较。有实际选择的未完成计划可按上游保留；没有改动约束时依上游直接通过。历史 Full Context 的提示排版未公开。作者说明 Travel 公开前曾重构并修复错误，当前公开代码的得分可能高于论文。[公开旅行任务与动作](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/travelplan/travelplan_mage_agent.py#L448-L487) · [实际评分](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/travelplan/TravelPlanEnv/scoring.py#L77-L195) · [本地适配](../full_context/adapters/travel_mage.py)
 
@@ -52,7 +54,9 @@
 
 每链 token 消耗累计该链各轮真实 actor 输入与输出，包含每次重新送入模型的历史和服务计入生成的 reasoning。一次请求占用的窗口、累计消耗和离线裁判用量是三个不同量。论文表 3 的 Shopping、Travel、Search Full Context 分别报告每链 1,528K、3,211K、6,045K tokens，Math/Physics 合列为 1,782K。作者明确解释的是 MAGE 方法行的 1,195K 为两个域各自每链均值之和；把 1,782K 解释为同列同口径是基于表结构的推断；Full Context 两域的原始分项未发布。不同报告轮次时，上游统计器会累计对应尝试的 token。[表 3 与指标定义](https://arxiv.org/html/2606.06090v2#S4.T3) · [作者的 token 说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052)
 
-正式结果在 `$STUDY_ROOT/runs/mage-full-context-reference-v4/formal/<domain>/mage-metrics/results.csv`（按上游 TSV 格式）和同目录 `task_<id>_token_usage.json`。阶段目录下的 `result-metrics.json`、`result-summary.json` 分别供查看指标明细与汇总。每个域另保留任务 ID、原始模型请求／响应、当轮渲染提示、token 用量、动作与工具观察、逐题提交、终止事件及离线评分。完整历史采用作者示例中的**解析后动作与环境观察**；原始模型输出另存。静态 few-shot、任务给定背景、模型自己在本条链看过的工具结果应分开辨认。分析“已看到却违反”的决策时，请从真实输入定位相关观察，并与当步候选、实际选择或引用对照；仅看到目标编号、整链失败或分数为零，均不能独立证明记忆利用失败。[历史渲染](../full_context/adapters/mage_react.py) · [轨迹与输入验证](../full_context/verification.py)
+正式结果在 `$STUDY_ROOT/runs/mage-full-context-reference-v5/formal/<domain>/mage-metrics/results.csv`（按上游 TSV 格式）和同目录 `task_<id>_token_usage.json`。阶段目录下的 `result-metrics.json`、`result-summary.json` 分别供查看指标明细与汇总。每个域另保留任务 ID、原始模型请求／响应、当轮渲染提示、token 用量、动作与工具观察、逐题提交、终止事件及离线评分。完整历史采用作者示例中的**解析后动作与环境观察**；原始模型输出另存。静态 few-shot、任务给定背景、模型自己在本条链看过的工具结果应分开辨认。分析“已看到却违反”的决策时，请从真实输入定位相关观察，并与当步候选、实际选择或引用对照；仅看到目标编号、整链失败或分数为零，均不能独立证明记忆利用失败。[历史渲染](../full_context/adapters/mage_react.py) · [轨迹与输入验证](../full_context/verification.py)
+
+`mage-full-context-reference-v5` 使用独立的结果目录。阶段级购物暴露报告位于 `<stage>/shopping/webshop-exposure.json`，逐链明细位于 `<stage>/shopping/<id>/webshop-exposure.json`。新旧数据可根据协议回执区分。[v4 完整代码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/bc097f4af62471d8d65f3df8260c6e9dbc2a6af1)
 
 `mage-full-context-reference-v4` 相对 `v3` 调整了 Math／Physics 的 actor 背景呈现和 Search 的固定提示。两版使用同一份冻结名单和评分规则，各自的结果写入相应版本目录。[v3 完整代码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/9321ebd45c2301ea82e6585a50bedc9745792b44)
 

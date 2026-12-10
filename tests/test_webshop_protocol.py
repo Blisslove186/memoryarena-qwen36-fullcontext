@@ -108,6 +108,7 @@ class WebShopProtocolTests(unittest.TestCase):
                 "mage-full-context-reference-v1",
                 "mage-full-context-reference-v2",
                 "mage-full-context-reference-v3",
+                "mage-full-context-reference-v4",
             ):
                 with self.subTest(previous=previous):
                     atomic(root / "protocol.json", {

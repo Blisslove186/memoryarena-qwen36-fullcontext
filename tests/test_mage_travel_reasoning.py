@@ -32,6 +32,20 @@ class Replay:
 
 @unittest.skipUnless(os.getenv("MAGE_ROOT"), "needs the pinned MAGE checkout")
 class TestMageTravelReasoning(unittest.TestCase):
+    def test_malformed_code_or_symbolic_action_leaves_both_formal_domains_running(self):
+        row = {"questions": ["Compute the result."], "backgrounds": [""], "answers": ["17"]}
+        for kind in ("math", "physics"):
+            with self.subTest(kind=kind):
+                ctx = Replay(['CodeExecutor[{"code":["print(17)"]}]',
+                              'SymbolicReasoning[{"reasoning":{"value":"x"}}]',
+                              'Finish[{"response":14}]', 'Finish[{"response":"17"}]'])
+                with patch.object(reasoning_mage.reasoning, "row_for", return_value=row):
+                    reasoning_mage.run(ctx, "example", kind)
+                self.assertEqual(ctx.submissions, {"0": "17"})
+                self.assertEqual(len(ctx.prompts), 4)
+                self.assertEqual([fields["input_status"] for event, fields in ctx.events if event == "mage_action"],
+                                 ["invalid_parameters"] * 3 + ["dispatched"])
+
     def test_reasoning_replays_observation_and_wrong_finish(self):
         for kind in ("math", "physics"):
             with self.subTest(kind=kind):
@@ -189,6 +203,9 @@ class TestMageTravelReasoning(unittest.TestCase):
         count = len(row["questions"])
         ctx = Replay(
             [
+                'SelectRestaurant[{"option_id":"restaurant:1:39","day":[], "slot_type":"dinner"}]',
+                'Finish[{"response":{"plan":[]}}]',
+                'RestaurantSearch[{"city":"Rockford","constraints":{"max_price":' + "9" * 400 + "}}]",
                 'RestaurantSearch[{"city":"Rockford"}]',
                 'SelectRestaurant[{"option_id":"restaurant:1:39","day":1,"slot_type":"dinner"}]',
                 'Finish[{"response":"My first plan."}]',
@@ -197,6 +214,8 @@ class TestMageTravelReasoning(unittest.TestCase):
         )
         travel_mage.run(ctx, "1")
         first, second = ctx.submissions["1"], ctx.submissions["2"]
+        self.assertEqual([fields["input_status"] for event, fields in ctx.events if event == "mage_action"][:3],
+                         ["invalid_parameters"] * 3)
         self.assertTrue(first["completed"])
         self.assertTrue(first["plan_json"][0]["selected_options"])
         self.assertFalse(any(day["selected_options"] for day in second["plan_json"]))

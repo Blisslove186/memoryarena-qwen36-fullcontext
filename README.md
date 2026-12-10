@@ -31,12 +31,13 @@ python3 deploy/launch.py 0,3 --embedding-gpu 4
 
 ## 结果文件
 
-默认结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v4/`。每条链的 `submissions.json` 保存模型提交，`result.json` 保存判定及来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存请求、响应、动作和观察。每个域的 `mage-metrics/results.csv` 和 `task_<id>_token_usage.json` 可交给 MAGE 原版 `benchmark/parse_results.py`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。正式结果只使用发布的分域评分规则。
+默认结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v5/`。每条链的 `submissions.json` 保存模型提交，`result.json` 保存判定及来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存请求、响应、动作和观察。每个域的 `mage-metrics/results.csv` 和 `task_<id>_token_usage.json` 可交给 MAGE 原版 `benchmark/parse_results.py`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。正式结果只使用发布的分域评分规则。
 
-每次正式生成固定请求 65,536 个输出 token。vLLM 拒绝的超长请求会记录原始错误，抛异常的链按公开 runner 重新排队，持续的错误可能使当前阶段一直等待。已取得的有效成绩与出错尝试的轨迹分别保留。[协议及已知差异](docs/experiment-settings.md)
+每次正式生成固定请求 65,536 个输出 token。模型动作解析失败或参数格式错误消耗当前一步，原始响应和环境反馈随该次尝试保存。自动重试仅限有明确证据的临时服务故障；超窗拒绝或原因未明的异常会记录到 `attempt-status.json`，在汇总中反映覆盖缺失。WebShop 另写 `formal/shopping/webshop-exposure.json`，统计真实请求中同一子题和后续子题看到购买对错的情况。[实验设置与标记口径](docs/experiment-settings.md)
 
 ## 历史版本
 
+- `mage-full-context-reference-v4` 按子题呈现 Math／Physics 背景并清理了 Search 的外部笔记指示。该版会对链级异常重新排队。[v4 源码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/bc097f4af62471d8d65f3df8260c6e9dbc2a6af1)
 - `mage-full-context-reference-v3` 的 Math／Physics 会在当前子题重列累计背景，Search 的固定提示会要求记笔记。对应结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v3/`。[v3 源码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/9321ebd45c2301ea82e6585a50bedc9745792b44)
 - `mage-full-context-reference-v2` 的 Search 动作关闭 thinking，并使用 `"\nObservation: "` 停止序列。完整版本固定于 `5a95be10bd8cb2401bd0ec5dad47af0cfe583db3`，旧结果位于 `$STUDY_ROOT/runs/mage-full-context-reference-v2/`。[v2 源码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/5a95be10bd8cb2401bd0ec5dad47af0cfe583db3)
 - `mage-full-context-reference-v1` 对应提交 `fa11c41`。Search 曾在当前题中列出此前答案与引用，并依据既有提交给出候选提示。历史运行目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v1/`。[旧协议代码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/fa11c418773ca48ac94d3c1494bb57c3bae18eca)

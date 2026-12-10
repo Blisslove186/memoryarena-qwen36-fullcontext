@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from full_context.actor_client import Context
 from full_context.adapters import search_mage as search
+from full_context.runner import run_chain
 
 
 class SearchScoreTests(unittest.TestCase):
@@ -161,6 +162,44 @@ class NativeSearchTests(unittest.TestCase):
                 expected = expected.replace(old, new)
             self.assertEqual(adapted[1], expected)
             self.assertEqual(adapted[2:], original[2:])
+
+    def test_bad_finish_then_valid_finish_share_one_real_actor_attempt(self):
+        replies = iter([
+            'Finish[{"response":{"answer":"first"}}]',
+            'get_document[{"docid":{"docid":7309}}]',
+            'Finish[{"response":"answer: first; docids: [7309]"}]',
+            'Finish[{"response":"answer: final; docids: []"}]',
+        ])
+        requests = []
+        def post(ctx, url, payload):
+            if url.endswith("/tokenize"):
+                return {"count": 1, "tokens": [3], "max_model_len": 131072}
+            requests.append((ctx.active, payload["messages"][-1]["content"]))
+            return {"usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    "prompt_token_ids": [3], "choices": [{"message": {"content": next(replies)}}]}
+
+        row = {"questions": ["first clue", "final puzzle"], "answers": ["first", "final"]}
+        env = SimpleNamespace(search_top_k=10, snippet_max_chars=512,
+                              get_document=Mock(return_value='{"docid":"7309","text":"observed"}'))
+        with TemporaryDirectory() as tmp, patch.object(Context, "_post", new=post), \
+                patch.object(search, "environment", return_value=env), \
+                patch.object(search, "load_rows", return_value={"7": row}):
+            folder = Path(tmp) / "7"
+            result = run_chain(search, folder, "7", ["0", "1"], 30)
+            self.assertIsNotNone(result)
+            self.assertEqual(result["outcomes"], {"0": 1, "1": 1})
+            attempts = [path for path in folder.glob("attempt-*") if path.is_dir()]
+            self.assertEqual([path.name for path in attempts], [result["actor_attempt"]])
+            with gzip.open(attempts[0] / "trace.jsonl.gz", "rt", encoding="utf-8") as stream:
+                records = [json.loads(line) for line in stream]
+        self.assertEqual([sid for sid, _ in requests], ["0", "0", "0", "1"])
+        for _, prompt in requests[1:]:
+            self.assertIn("Wrong action parameters:", prompt)
+        actions = [row for row in records if row["kind"] == "mage_action"]
+        self.assertEqual([r["input_status"] for r in actions], ["invalid_parameters"] + ["dispatched"] * 3)
+        raw = next(row["response"] for row in records if row["kind"] == "actor_response")
+        self.assertEqual(raw["choices"][0]["message"]["content"], 'Finish[{"response":{"answer":"first"}}]')
+        env.get_document.assert_called_with("7309")
 
     def test_search_wire_keeps_visible_actions_and_discards_prior_hidden_reasoning(self):
         visible_think = 'Think[{"response": "compare the atlas entries. Store this finding."}]'

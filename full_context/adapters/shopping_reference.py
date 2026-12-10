@@ -8,6 +8,7 @@ import sys
 from threading import Lock
 from types import FunctionType, ModuleType, SimpleNamespace
 
+from ..actions import ModelActionGuard
 from .mage_webshop_source import reference_file, verify_reference
 from .shopping import _rows, catalog
 
@@ -43,7 +44,7 @@ def _run_reference(ctx, row, source, env, cap):
     count = len(row["questions"])
     subtasks = iter(str(i) for i in range(1, count + 1))
 
-    class ObservedAgent(source.FullContextShoppingAgent):
+    class ObservedAgent(ModelActionGuard, source.FullContextShoppingAgent):
         def __init__(self, *args, session_idx, **kwargs):
             self.subtask = next(subtasks)
             self.session = session_idx
@@ -77,6 +78,7 @@ def _run_reference(ctx, row, source, env, cap):
                 action=action.name,
                 parameters=action.params,
                 valid=action.valid,
+                input_status=self.action_input_status,
                 observation=observation,
             )
             return observation

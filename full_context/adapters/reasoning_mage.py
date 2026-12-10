@@ -122,8 +122,8 @@ class _JudgeBackend:
                 subtask=self.sid,
             )
         except Exception as exc:
-            # An unexpected client/trace failure must remain retryable. The
-            # pinned environment catches Exception, so propagate after it returns.
+            # The pinned environment catches Exception. Propagate this failure
+            # after it returns so the runner can classify the original cause.
             self.transport_exception = exc
             raise
         if self.ctx.last_judge_unavailable:

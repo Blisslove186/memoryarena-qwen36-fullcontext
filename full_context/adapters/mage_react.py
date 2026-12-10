@@ -7,6 +7,8 @@ import sys
 import threading
 from types import SimpleNamespace
 
+from ..actions import ModelActionGuard
+
 
 HISTORY_BEGIN = "[Previous subtask traces]"
 HISTORY_END = "[End of previous subtask traces]"
@@ -65,7 +67,7 @@ def run_subtask(
     if agent_instruction is not None:
         initial_kwargs["instruction"] = agent_instruction
 
-    class FullContextAgent(BaseAgent):
+    class FullContextAgent(ModelActionGuard, BaseAgent):
         def llm_layer(self, prompt):
             current_trace = action_chain_format(self.short_term_memory.get_action_chain(task))
             return ctx.ask_react(prompt, history, current_trace, thinking=thinking)
@@ -74,7 +76,7 @@ def run_subtask(
             observation = super().forward(task, action)
             ctx.event(
                 "mage_action", name=action.name, parameters=action.params,
-                valid=action.valid, observation=observation,
+                valid=action.valid, observation=observation, input_status=self.action_input_status,
                 finish_reason=ctx.last_finish_reason,
             )
             return observation

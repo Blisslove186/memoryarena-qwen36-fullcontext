@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
+from .failures import retryable_infrastructure
 from .manifest import MODEL
 from .traces import event
 
@@ -21,6 +22,10 @@ class ProtocolError(RuntimeError):
 
 class RequestWindowRejected(ProtocolError):
     """The vLLM server rejected the submitted prompt and completion allowance."""
+
+
+class _RequestFailure(Exception):
+    """Expose only the typed retry decision to the upstream substring matcher."""
 
 
 def assert_react_prompt(prompt, history, current_trace):
@@ -195,7 +200,9 @@ class Context:
         self.last_judge_unavailable = False
         try:
             msg = self._completion(messages, None, judge=True, subtask=subtask)
-        except (OSError, json.JSONDecodeError, ProtocolError) as error:
+        except Exception as error:
+            if not retryable_infrastructure(error):
+                raise
             self.last_judge_unavailable = True
             # Formal-domain adapters pass transport failures to the upstream
             # judge so its published fallback handles the original submission.
@@ -261,8 +268,8 @@ class Context:
                 raise RequestWindowRejected(
                     f"vLLM rejected {tok['count']} input + {allowance} requested output tokens for its 131072-token window"
                 ) from error
-            # Preserve the server message in the exception text, as the native
-            # SDK does. VLLMLLM.run uses that text for its retry decision.
+            # Retain the original diagnostic for the trace and chain status.
+            # Only the typed failure classification controls automatic retries.
             if detail:
                 error.msg = f"{error.reason}: {detail}"
             raise
@@ -294,7 +301,7 @@ class Context:
         body = tok = answer = None
         attempts = 0
 
-        def create(**kwargs):
+        def send(**kwargs):
             nonlocal body, tok, answer, attempts
             # Flatten the SDK extra_body at the wire boundary. The only
             # additional generation field asks vLLM to return prompt token IDs.
@@ -320,6 +327,17 @@ class Context:
                 usage=SimpleNamespace(**answer["usage"]),
             )
 
+        def create(**kwargs):
+            try:
+                return send(**kwargs)
+            except Exception as error:
+                # The pinned backend retries on words such as "connection" or
+                # "503". Raw server bodies may echo model input and cannot
+                # establish that a request should be repeated.
+                message = ("temporary service connection failure"
+                           if retryable_infrastructure(error) else "request failed")
+                raise _RequestFailure(message) from error
+
         class TracedVLLM(VLLMLLM):
             def __init__(self):
                 # Inject our observed chat transport instead of allocating a
@@ -330,7 +348,10 @@ class Context:
                 )
 
         backend = TracedVLLM()
-        content = backend.run(messages[-1]["content"], system_prompt=system)
+        try:
+            content = backend.run(messages[-1]["content"], system_prompt=system)
+        except _RequestFailure as failure:
+            raise failure.__cause__ from None
         summary = backend.get_trace_summary()
         return {"role": "assistant", "content": content}, body, tok, answer, summary
 

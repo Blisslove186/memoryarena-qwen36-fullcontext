@@ -88,11 +88,13 @@ def main():
     tests = dict(zip(blocks[1::2], blocks[2::2]))
     required = {'test_protocol', 'test_reasoning_search', 'test_gpu_supervisor', 'test_shopping_travel',
                 'test_search_comparison', 'test_shopping_reference', 'test_webshop_protocol',
-                'test_mage_backend_parity', 'test_search_mage', 'test_mage_travel_reasoning', 'test_formal_sandbox'}
+                'test_mage_backend_parity', 'test_search_mage', 'test_mage_travel_reasoning', 'test_formal_sandbox',
+                'test_model_actions', 'test_retry_policy', 'test_webshop_exposure'}
     verified(required <= set(tests) and set(tests) == {p.stem for p in (BASE/'code/tests').glob('test_*.py')}
              and all(re.search(r'Ran [1-9]\d* tests? in ', body) and re.search(r'^OK$', body, flags=re.M)
-                     for body in tests.values()), 'v3 integration tests failed, skipped or absent')
-    verified((BASE / 'logs/protocol-tests.txt').read_text().strip().endswith('OK'), 'protocol integration tests failed')
+                     for body in tests.values()), 'integration tests failed, skipped or absent')
+    verified(re.search(r'^OK$', (BASE / 'logs/protocol-tests.txt').read_text(), flags=re.M),
+             'protocol integration tests failed or were skipped')
     search = record('protocol/mage-search-cpu.json')
     verified(search['backend'] == 'mage-hybrid' and search['live'] is False and search['dimensions'] == 4096
              and search['documents'] == 100195 and len(search['sparse_control']) == 6, 'hybrid CPU control failed')
@@ -119,7 +121,7 @@ def main():
     verified(Path(service).is_file(), 'missing selected service executable')
     receipt = {
         'scope': 'prepared and CPU verified; requires live smoke with idle GPUs',
-        'protocol': 'mage-full-context-reference-v4',
+        'protocol': 'mage-full-context-reference-v5',
         'files': {path: file_digest(BASE / path) for path in checks},
         'shopping_protocol': 'mage-webshop-full-context-v2',
         'model_shards': shards,

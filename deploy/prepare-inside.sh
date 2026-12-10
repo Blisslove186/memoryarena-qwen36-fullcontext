@@ -59,7 +59,7 @@ for test_file in tests/test_*.py; do
     test -s "tests/$test_module.py"
     python_bin="$bp"
     if [[ "$test_module" == test_search_mage ]]; then python_bin="$MEMORYARENA_SEARCH_PYTHON"; fi
-    if [[ "$test_module" == test_shopping_travel || "$test_module" == test_shopping_reference || "$test_module" == test_webshop_protocol ]]; then python_bin="$MEMORYARENA_SHOP_PYTHON"; fi
+    if [[ "$test_module" == test_shopping_travel || "$test_module" == test_shopping_reference || "$test_module" == test_webshop_protocol || "$test_module" == test_webshop_exposure ]]; then python_bin="$MEMORYARENA_SHOP_PYTHON"; fi
     "$python_bin" -m unittest discover -s tests -p "$test_module.py" -v
 done > "$tests_log" 2>&1
 "$bp" -m unittest discover -s tests -p test_protocol.py -v > /study/logs/protocol-tests.txt 2>&1

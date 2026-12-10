@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 def atomic(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    with part.open("x", encoding="utf8") as stream:
+    with part.open("x", encoding="utf8", errors="backslashreplace") as stream:
         json.dump(value, stream, ensure_ascii=False, allow_nan=False, indent=2)
         stream.flush()
         os.fsync(stream.fileno())
@@ -23,7 +23,7 @@ def event(directory, kind, *, filename="trace.jsonl.gz", **fields):
             gz.write(
                 (
                     json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
-                ).encode()
+                ).encode("utf-8", errors="backslashreplace")
             )
         stream.flush()
         os.fsync(stream.fileno())
