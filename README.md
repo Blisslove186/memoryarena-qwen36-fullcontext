@@ -27,7 +27,7 @@ python3 deploy/launch.py 0,3 --embedding-gpu 4
 
 使用同一主机上已获准的 embedding 服务时，启动参数改为 `--embedding-url http://127.0.0.1:8001/v1/embeddings`。如服务器设有统一的协作 GPU 锁目录，使用 `GPU_LOCK_DIR` 指定该目录。
 
-准备脚本按分段下载大文件，断点恢复时复用已下载片段。8B embedding 权重可从固定的 ModelScope 镜像获取，合并后仍按 Hugging Face 固定快照的 SHA-256 校验。[权重文件清单](deploy/assets/mage-embedding.json)
+准备脚本按分段下载大文件，断点恢复时复用已下载片段。8B embedding 权重可从固定的 ModelScope 镜像获取，合并后仍按 Hugging Face 固定快照的 SHA-256 校验。已有同一 SHA-256 的 221 条 BrowseComp 标答时，准备阶段直接复用这些标答。[权重文件清单](deploy/assets/mage-embedding.json)
 
 ## 结果文件
 
