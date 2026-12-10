@@ -25,10 +25,10 @@
 | 服务 | Python 3.12、vLLM 0.20.0（本地构建标识 `+cu129`）、TP=2、DP=1、总窗口 131,072、显存利用率 0.94、`qwen3` reasoning parser、prefix caching、language-model-only | 论文使用 A100、Python 3.12、vLLM 0.20.0；公开服务脚本示例 TP=4。本次拟用双卡均报告为 NVIDIA GeForce RTX 4090，每张 49,140 MiB；实际分配以启动回执为准 |
 | Actor 采样 | 不发 `temperature`、`top_p`、`top_k`、请求级 seed。服务使用 `generation-config=auto`，启动时校验固定权重的默认 1.0 / 0.95 / 20 | 与公开后端省略未指定字段一致。解码有随机性，历史每个请求的生效采样值未单独核实 |
 | 输入与输出 | system 消息为 `You are a helpful assistant.`，user 消息为 BaseAgent 渲染的完整文本。工具通过文本动作执行。每次请求固定 `max_completion_tokens=65536`，含本轮模型思考和可见输出 | 复用共享后端的请求上限。模板输入超过 65,536 tokens 时，请求的输入和输出预算之和可能超过 131,072；保留服务器返回，不删旧记录、不自行缩小预算 |
-| Thinking | Shopping、Travel、Math、Physics 动作开启；Search 动作关闭且发送停止序列 `"\nObservation: "`。四域的启停依据是公开共享默认或方法组配置 | `Think` 是模型选择的一种可见动作。服务的内部 reasoning 单独保存，不回填；服务未分离时沿用上游内联思考块处理。历史 Full Context 的逐域、逐步开关未全部披露 |
+| Thinking | 五域每次动作请求均开启 `enable_thinking=true`。包括 Search 在内，开启时遵循上游客户端逻辑，省略 `stop` 字段。下一轮只回填可见动作（含显式 `Think`、`Finish`）及环境观察；内部 reasoning 单独存档，不参与后续提示 | Search 每轮开启是本实验的选择。公开的 `SearchMAGEAgent` 为方法组动作显式设为 `False`，表 3 的 Search Full Context 开关未披露。客户端优先读取服务分离的 reasoning，必要时沿用上游内联思考块处理 |
 | 推理裁判 | Math、Physics 离线裁判使用相同模型和该域 rubric，thinking 开启，`temperature=0`、`top_p=1`、`seed=2026` | 作者确认两个推理域执行和判分使用同一模型，公开 `evaluate_reasoning` 给出裁判采样字段。裁判输出独立于 actor 历史 |
 
-模型服务脚本、请求参数和固定权重的生成配置可分别逐项核验。[论文实验配置](https://arxiv.org/html/2606.06090v2#S4.SS1) · [公开服务脚本](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/serve_llm.sh) · [公开请求后端](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/LLMBackend.py#L98-L159) · [权重默认参数](https://huggingface.co/Qwen/Qwen3.6-27B/blob/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9/generation_config.json) · [本地客户端](../full_context/actor_client.py)
+模型服务脚本、请求参数和固定权重的生成配置可分别逐项核验。[论文实验配置](https://arxiv.org/html/2606.06090v2#S4.SS1) · [公开服务脚本](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/serve_llm.sh) · [公开请求后端](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/LLMBackend.py#L98-L159) · [Search 方法组的动作开关](https://github.com/Komorebi660/MAGE/blob/868e36b/benchmark/websearch/search_mage_agent.py#L289) · [权重默认参数](https://huggingface.co/Qwen/Qwen3.6-27B/blob/6a9e13bd6fc8f0983b9b99948120bc37f49c13e9/generation_config.json) · [本地客户端](../full_context/actor_client.py)
 
 ### @1、窗口与故障
 
@@ -52,9 +52,11 @@
 
 每链 token 消耗累计该链各轮真实 actor 输入与输出，包含每次重新送入模型的历史和服务计入生成的 reasoning。一次请求占用的窗口、累计消耗和离线裁判用量是三个不同量。论文表 3 的 Shopping、Travel、Search Full Context 分别报告每链 1,528K、3,211K、6,045K tokens，Math/Physics 合列为 1,782K。作者明确解释的是 MAGE 方法行的 1,195K 为两个域各自每链均值之和；把 1,782K 解释为同列同口径是基于表结构的推断；Full Context 两域的原始分项未发布。不同报告轮次时，上游统计器会累计对应尝试的 token。[表 3 与指标定义](https://arxiv.org/html/2606.06090v2#S4.T3) · [作者的 token 说明](https://github.com/Komorebi660/MAGE/issues/1#issuecomment-7372820052)
 
-正式结果在 `$STUDY_ROOT/runs/mage-full-context-reference-v2/formal/<domain>/mage-metrics/results.csv`（按上游 TSV 格式）和同目录 `task_<id>_token_usage.json`。阶段目录下的 `result-metrics.json`、`result-summary.json` 分别供查看指标明细与汇总。每个域另保留任务 ID、原始模型请求／响应、当轮渲染提示、token 用量、动作与工具观察、逐题提交、终止事件及离线评分。完整历史采用作者示例中的**解析后动作与环境观察**；原始模型输出另存。静态 few-shot、任务给定背景、模型自己在本条链看过的工具结果应分开辨认。分析“已看到却违反”的决策时，请从真实输入定位相关观察，并与当步候选、实际选择或引用对照；仅看到目标编号、整链失败或分数为零，均不能独立证明记忆利用失败。[历史渲染](../full_context/adapters/mage_react.py) · [轨迹与输入验证](../full_context/verification.py)
+正式结果在 `$STUDY_ROOT/runs/mage-full-context-reference-v3/formal/<domain>/mage-metrics/results.csv`（按上游 TSV 格式）和同目录 `task_<id>_token_usage.json`。阶段目录下的 `result-metrics.json`、`result-summary.json` 分别供查看指标明细与汇总。每个域另保留任务 ID、原始模型请求／响应、当轮渲染提示、token 用量、动作与工具观察、逐题提交、终止事件及离线评分。完整历史采用作者示例中的**解析后动作与环境观察**；原始模型输出另存。静态 few-shot、任务给定背景、模型自己在本条链看过的工具结果应分开辨认。分析“已看到却违反”的决策时，请从真实输入定位相关观察，并与当步候选、实际选择或引用对照；仅看到目标编号、整链失败或分数为零，均不能独立证明记忆利用失败。[历史渲染](../full_context/adapters/mage_react.py) · [轨迹与输入验证](../full_context/verification.py)
 
-上一协议 `mage-full-context-reference-v1` 对应 `fa11c41`，其运行目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v1/`。其中 Search 会在完整历史之外重复列出已答子题、模型答案和文档 ID，并在满足条件时点名候选。新版 `mage-full-context-reference-v2` 只改变这部分 Search 提示。两版的抽样名单、主问题展示时机、动作预算、检索、评分及其他四域设置一致。比较 Search 结果时须标明协议版本。[上一协议代码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/fa11c418773ca48ac94d3c1494bb57c3bae18eca)
+`mage-full-context-reference-v3` 使用独立结果目录。相对于 `v2`，仅 Search 动作请求从关闭 thinking、发送 `"\nObservation: "` 停止序列，改为开启 thinking、依上游逻辑省略 `stop`。同一题的历史内容仍取实际可见动作、观察和提交，隐藏推理留在原轮日志。`v2` 的代码固定于 `5a95be10bd8cb2401bd0ec5dad47af0cfe583db3`，结果保存在 `$STUDY_ROOT/runs/mage-full-context-reference-v2/`。两版使用同一抽样名单、主问题展示时机、动作预算、检索、评分及其他四域协议。[v2 完整代码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/5a95be10bd8cb2401bd0ec5dad47af0cfe583db3) · [上游停止序列逻辑](https://github.com/Komorebi660/MAGE/blob/868e36b/agentcore/llm/LLMBackend.py#L106-L117)
+
+更早的 `mage-full-context-reference-v1` 对应提交 `fa11c41` 和目录 `$STUDY_ROOT/runs/mage-full-context-reference-v1/`。该版 Search 会在完整历史之外列出已答子题、模型答案和文档 ID，并在满足条件时点名候选。自 `v2` 起，此前的提交仅在完整历史中出现。[v1 代码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/fa11c418773ca48ac94d3c1494bb57c3bae18eca)
 
 ## 可复核的版本和工程边界
 

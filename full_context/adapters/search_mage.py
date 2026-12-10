@@ -96,7 +96,7 @@ def run(ctx, chain_id):
         backend="mage-hybrid",
         nominal_k=env.search_top_k,
         snippet_character_budget=env.snippet_max_chars,
-        action_thinking=False,
+        action_thinking=True,
     )
     previous = []
     for index in range(len(questions)):
@@ -116,7 +116,6 @@ def run(ctx, chain_id):
             max_steps=30,
             constraint=constraint,
             examples=examples,
-            thinking=False,
         )
         answer, cited = module._parse_finish_response((raw or module.EMPTY_TAG).strip())
         answer = answer or module.EMPTY_TAG

@@ -119,7 +119,7 @@ def main():
     verified(Path(service).is_file(), 'missing selected service executable')
     receipt = {
         'scope': 'prepared and CPU verified; requires live smoke with idle GPUs',
-        'protocol': 'mage-full-context-reference-v2',
+        'protocol': 'mage-full-context-reference-v3',
         'files': {path: file_digest(BASE / path) for path in checks},
         'shopping_protocol': 'mage-webshop-full-context-v2',
         'model_shards': shards,

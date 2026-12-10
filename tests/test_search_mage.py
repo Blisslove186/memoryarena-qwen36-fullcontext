@@ -1,10 +1,13 @@
+import gzip
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from full_context.actor_client import Context
 from full_context.adapters import search_mage as search
 
 
@@ -40,13 +43,15 @@ class SearchScoreTests(unittest.TestCase):
     "requires pinned MAGE checkout and Search worker dependencies",
 )
 class NativeSearchTests(unittest.TestCase):
-    def replay(self, first_answer, second_answer, docid, evidence):
+    def setUp(self):
         try:
             search.load_mage_module("websearch", "search_mage_agent")
         except ModuleNotFoundError as error:
             if error.name in {"faiss", "openai", "pydantic", "numpy"}:
                 self.skipTest(f"Search worker dependency missing: {error.name}")
             raise
+
+    def replay(self, first_answer, second_answer, docid, evidence):
         events, ends, requests = [], {}, []
 
         def finish(answer, references):
@@ -107,7 +112,7 @@ class NativeSearchTests(unittest.TestCase):
         events, ends, requests, document_lookups = self.replay(
             "first choice", "different choice", "14", "actual read"
         )
-        self.assertTrue(all(not request[-1] for request in requests))
+        self.assertTrue(all(request[-1] is True for request in requests))
         first_prompt = requests[0][1]
         self.assertIn("global objective", first_prompt)
         self.assertNotIn("unseen later clue", first_prompt)
@@ -130,6 +135,73 @@ class NativeSearchTests(unittest.TestCase):
             [event["name"] for kind, event in events if kind == "mage_action"
              and event["name"] in ("search", "get_document")], ["search", "get_document"]
         )
+
+    def test_search_wire_keeps_visible_actions_and_discards_prior_hidden_reasoning(self):
+        visible_think = 'Think[{"response": "compare the atlas entries"}]'
+        search_action = 'search[{"query": "atlas entries"}]'
+        read = 'get_document[{"docid": "7309"}]'
+        finish = 'Finish[{"response": "answer: early atlas; docids: [7309]"}]'
+        replies = [
+            {"content": visible_think, "reasoning": "private-first"},
+            {"content": "<think>private-second</think>" + search_action},
+            {"content": read, "reasoning_content": "private-third"},
+            {"content": "<think>private-finish</think>" + finish},
+            {"content": 'Finish[{"response": "answer: later atlas; docids: [7309]"}]'},
+        ]
+        row = {"questions": ["first atlas clue", "final atlas question"],
+               "answers": ["gold-first-secret", "gold-final-secret"]}
+        env = SimpleNamespace(
+            search_top_k=10, snippet_max_chars=512,
+            search=lambda query: json.dumps([{"docid": "7309", "snippet": "a cobalt entry"}]),
+            get_document=lambda docid: json.dumps({"docid": docid, "text": "a cobalt-page passage"}),
+        )
+        wire = []
+        with TemporaryDirectory() as tmp:
+            ctx = Context(tmp, ["0", "1"], 30)
+
+            def post(url, payload):
+                if url.endswith("/tokenize"):
+                    return {"count": 2, "tokens": [30, 40], "max_model_len": 131072}
+                self.assertTrue(url.endswith("/chat/completions"))
+                reply = replies[len(wire)]
+                wire.append((ctx.active, payload))
+                return {
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+                    "prompt_token_ids": [30, 40],
+                    "choices": [{"finish_reason": "stop", "message": {"role": "assistant", **reply}}],
+                }
+
+            with (patch.object(search, "environment", return_value=env),
+                  patch.object(search, "load_rows", return_value={"42": row}),
+                  patch.object(ctx, "_post", side_effect=post)):
+                search.run(ctx, "42")
+            with gzip.open(Path(tmp) / "trace.jsonl.gz", "rt", encoding="utf8") as stream:
+                trace = [json.loads(line) for line in stream]
+
+        self.assertEqual([sid for sid, _ in wire], ["0", "0", "0", "0", "1"])
+        self.assertEqual(
+            [event["response"]["choices"][0]["message"] for event in trace
+             if event["kind"] == "actor_response"],
+            [{"role": "assistant", **reply} for reply in replies],
+        )
+        blocks = []
+        for _, payload in wire:
+            self.assertEqual(payload["chat_template_kwargs"], {"enable_thinking": True})
+            self.assertNotIn("stop", payload)
+            self.assertEqual([m["role"] for m in payload["messages"]], ["system", "user"])
+            for message in payload["messages"]:
+                self.assertEqual(set(message), {"role", "content"})
+                for hidden in ("private-", "<think>", "</think>", "gold-first-secret", "gold-final-secret"):
+                    self.assertNotIn(hidden, message["content"])
+            _, delimiter, execution = payload["messages"][1]["content"].partition("\n[Execution]\nTask:")
+            self.assertTrue(delimiter)
+            blocks.append(execution)
+        self.assertIn("Action:" + visible_think, blocks[1])
+        self.assertIn("a cobalt entry", blocks[2])
+        self.assertIn("a cobalt-page passage", blocks[3])
+        for visible in (visible_think, search_action, read, finish, "a cobalt entry", "a cobalt-page passage"):
+            self.assertIn(visible, blocks[4])
+        self.assertEqual(ctx.submissions["0"]["raw_finish"], "answer: early atlas; docids: [7309]")
 
     def test_static_instruction_is_independent_of_prior_submissions(self):
         # Change the observed document and both earlier answers. This checks

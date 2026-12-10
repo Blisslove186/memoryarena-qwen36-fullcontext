@@ -21,8 +21,8 @@ from .scoring import reference_report
 from .traces import atomic
 
 STAGES = ("smoke", "validation", "formal")
-PROTOCOL_VERSION = "mage-full-context-reference-v2"
-SEARCH_PROTOCOL = "MAGE BrowseCompPlusEnv hybrid + mage-match @1, prior submissions in visible history only"
+PROTOCOL_VERSION = "mage-full-context-reference-v3"
+SEARCH_PROTOCOL = "MAGE BrowseCompPlusEnv hybrid + mage-match @1, action thinking on, visible history only (no prior hidden reasoning)"
 SHOPPING_PROTOCOL = {
     "name": "mage-webshop-full-context-v2",
     "source": COMMENT_URL,
@@ -291,7 +291,7 @@ def main():
         server_meta = Path(
             os.getenv(
                 "MEMORYARENA_SERVICE_RECEIPT",
-                "/study/protocol/service-mage-full-context-reference-v2.json",
+                "/study/protocol/service-mage-full-context-reference-v3.json",
             )
         )
         if not server_meta.is_file():

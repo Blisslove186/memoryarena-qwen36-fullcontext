@@ -53,10 +53,9 @@ def verify_stage(manifest, stage, out):
                         if not action_chain.startswith(current_history):
                             raise RuntimeError(f"current action history changed in {path}")
                         current_history = action_chain
-                        if body["chat_template_kwargs"] != {"enable_thinking": name != "search"} or "tools" in body:
+                        if body["chat_template_kwargs"] != {"enable_thinking": True} or "tools" in body:
                             raise RuntimeError(f"invalid {name} generation input in {path}")
-                        if (name == "search" and body.get("stop") != ["\nObservation: "]
-                                or name != "search" and "stop" in body):
+                        if "stop" in body:
                             raise RuntimeError(f"incorrect MAGE stop setting for {name} in {path}")
                         if previous and previous_sub != e["active_subtask"]:
                             crossed += 1

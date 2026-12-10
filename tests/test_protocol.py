@@ -38,15 +38,31 @@ class ProtocolTests(unittest.TestCase):
                 ctx.begin(str(index))
                 prefix = render_history(history)
                 prompt = f"[Role]\nResearch agent\n[Execution]\nTask:{prefix}Question {index}\nAction:"
-                ctx.ask_react(prompt, prefix, "", thinking=False)
+                ctx.ask_react(prompt, prefix, "", thinking=True)
                 ctx.end(str(index), "wrong but visible", mage_react_trace=trace)
             atomic(folder / "submissions.json", {"actor_attempt": ctx.directory.name})
             manifest = {"domains": {"search": {"smoke": ["7"]}}}
             verify_stage(manifest, "smoke", output)
             self.assertIn(trace, payloads[1]["messages"][1]["content"])
             self.assertNotIn("hidden", payloads[1]["messages"][1]["content"])
-            self.assertEqual(payloads[1]["chat_template_kwargs"], {"enable_thinking": False})
+            self.assertEqual(payloads[1]["chat_template_kwargs"], {"enable_thinking": True})
+            self.assertNotIn("stop", payloads[1])
             self.assertEqual(payloads[1]["max_completion_tokens"], 65536)
+            # Reject each legacy setting independently, including when it only
+            # occurs after crossing a subtask boundary.
+            path = ctx.directory / "trace.jsonl.gz"
+            with gzip.open(path, "rt", encoding="utf-8") as stream:
+                original_rows = [json.loads(line) for line in stream]
+            for change in ({"chat_template_kwargs": {"enable_thinking": False}},
+                           {"stop": ["\nObservation: "]}):
+                with self.subTest(change=change):
+                    with gzip.open(path, "wt", encoding="utf-8") as stream:
+                        for row in original_rows:
+                            if row["kind"] == "actor_request" and row["active_subtask"] == "1":
+                                row = {**row, "payload": {**row["payload"], **change}}
+                            stream.write(json.dumps(row) + "\n")
+                    with self.assertRaises(RuntimeError):
+                        verify_stage(manifest, "smoke", output)
 
     def test_partial_scoring_retains_valid_verdict_and_actor_attempt(self):
         with TemporaryDirectory() as tmp:
