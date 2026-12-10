@@ -433,7 +433,7 @@ def main():
         "--arena", default=os.getenv("MEMORYARENA_ROOT", "/workspace/MemoryArena")
     )
     p.add_argument("--actor-python", default="/study/envs/actor/bin/python")
-    p.add_argument("--worker-python", default="/study/envs/worker/bin/python")
+    p.add_argument("--worker-python", default="/study/deploy/worker-python.sh")
     p.add_argument(
         "--shopping-python",
         default=os.getenv("MEMORYARENA_SHOP_PYTHON", "/study/envs/bench/bin/python"),

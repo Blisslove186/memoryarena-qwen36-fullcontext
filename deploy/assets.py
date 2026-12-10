@@ -10,7 +10,10 @@ import subprocess
 
 
 BASE = Path("/study")
-GROUPS = ("tasks", "shop", "search-queries", "formal", "mage-search-index", "mage-travel", "mage-embedding")
+GROUPS = (
+    "tasks", "shop", "search-queries", "formal", "mage-search-index",
+    "mage-travel", "mage-embedding", "mage-jdk",
+)
 RANGE_SIZE = 32 * 1024**2
 LARGE_FILE = 128 * 1024**2
 WORKERS = 8

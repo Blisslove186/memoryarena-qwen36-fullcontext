@@ -26,6 +26,18 @@ bash deploy/shop-legacy-env.sh
 wait "$assets_pid"
 trap - EXIT
 
+search_jdk=/study/envs/mage-jdk21
+if [[ ! -x "$search_jdk/bin/java" ]]; then
+    unpacked=$(mktemp -d /study/envs/mage-jdk21.pending.XXXXXXXX)
+    tar -xzf /study/assets/mage-jdk/microsoft-jdk-21.0.8-linux-x64.tar.gz \
+        --no-same-owner --strip-components=1 -C "$unpacked"
+    "$unpacked/bin/java" --list-modules > /study/logs/mage-jdk21-modules.txt
+    grep -Fx 'jdk.incubator.vector@21.0.8' /study/logs/mage-jdk21-modules.txt
+    mv -T "$unpacked" "$search_jdk"
+fi
+"$search_jdk/bin/java" --list-modules > /study/logs/mage-jdk21-modules.txt
+grep -Fx 'jdk.incubator.vector@21.0.8' /study/logs/mage-jdk21-modules.txt
+
 source /study/deploy/runtime.sh
 mkdir -p /study/assets/search-runtime
 "$bp" /study/deploy/build_search_references.py --queries /study/assets/search-queries \

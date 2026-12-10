@@ -34,6 +34,7 @@ def invoke(root, image, payload):
         "--pids-limit", "64", "--memory", "1g", "--cpus", "1",
         "--user", f"{os.getuid()}:{os.getgid()}", "--workdir", "/tmp",
         "-e", "NVIDIA_VISIBLE_DEVICES=void", "-e", "PYTHONPATH=/tool",
+        "-e", "LD_LIBRARY_PATH=/study/envs/worker/lib/python3.12/site-packages/torch/lib",
         "-e", "HOME=/tmp", "-e", "OPENBLAS_NUM_THREADS=1", "-e", "OMP_NUM_THREADS=1",
     ]
     for source, destination in mounts.items():

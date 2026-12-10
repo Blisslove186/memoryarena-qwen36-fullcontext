@@ -22,7 +22,7 @@ mkdir -p "$base"/{deploy,code,protocol,logs,cache/home,cache/wheels,envs,tmp,ass
 cp -a "$repo/deploy/." "$base/deploy/"
 cp -a "$repo/full_context" "$repo/tests" "$base/code/"
 cp "$repo/protocol/manifest.json" "$base/protocol/manifest.json"
-chmod +x "$base/deploy/shop-legacy-python.sh" "$base/deploy/search-python.sh"
+chmod +x "$base/deploy/shop-legacy-python.sh" "$base/deploy/search-python.sh" "$base/deploy/worker-python.sh"
 if ! "${docker_local[@]}" image inspect "$image" >/dev/null 2>&1; then "${docker_local[@]}" pull "$image"; fi
 image_id=$("${docker_local[@]}" image inspect --format '{{.Id}}' "$image")
 python3 - "$base/protocol/deployment.json" "$image" "$image_id" <<'PY'

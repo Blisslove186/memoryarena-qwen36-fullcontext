@@ -21,7 +21,10 @@ INPUTS = [
     'deploy/assets/mage-travel.json', 'deploy/assets/mage-search-index.json', 'deploy/assets/mage-embedding.json',
     'deploy/formal_sandbox.py', 'deploy/check_formal_sandbox.py', 'deploy/mage_search_probe.py',
     'deploy/search-python.sh', 'deploy/travel_probe.py', 'deploy/worker-env.sh', 'deploy/prepare-inside.sh',
-    'deploy/assets.py', 'deploy/prepare.sh',
+    'deploy/assets.py', 'deploy/prepare.sh', 'deploy/worker-python.sh',
+    'deploy/assets/mage-jdk.json', 'logs/mage-jdk21-modules.txt',
+    'envs/mage-jdk21/bin/java', 'envs/mage-jdk21/lib/modules',
+    'envs/mage-jdk21/lib/server/libjvm.so', 'envs/mage-jdk21/release',
     'logs/shop-legacy-freeze.txt', 'deploy/shop-legacy-python.sh',
 ]
 
@@ -44,7 +47,7 @@ def main():
     checks = INPUTS.copy()
     checks.extend(str(path.relative_to(BASE)) for path in sorted((BASE / 'code/full_context').rglob('*.py')))
     checks.extend(str(path.relative_to(BASE)) for path in sorted((BASE / 'code/tests').glob('test_*.py')))
-    for group in ('mage-search-index', 'mage-embedding', 'mage-travel'):
+    for group in ('mage-search-index', 'mage-embedding', 'mage-travel', 'mage-jdk'):
         spec = record('deploy/assets/' + group + '.json')
         for asset in spec['items']:
             rel = 'assets/' + group + '/' + asset['member']

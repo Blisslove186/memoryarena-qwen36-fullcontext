@@ -4,6 +4,7 @@ import glob
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 import numpy as np
@@ -16,7 +17,6 @@ QUERY = "Which city is home to the University of Oxford?"
 
 
 def verify(live):
-    import jdk4py
     import requests
     from importlib import metadata
 
@@ -47,7 +47,11 @@ def verify(live):
     receipt = {
         "backend": "mage-hybrid", "live": live, "documents": n, "dimensions": index.d,
         "embedding_model": MODEL, "index_revision": INDEX_REVISION,
-        "java": str(jdk4py.JAVA_VERSION), "pyserini": metadata.version("pyserini"),
+        "java": subprocess.check_output(
+            [str(Path(os.environ["JAVA_HOME"]) / "bin/java"), "-version"],
+            stderr=subprocess.STDOUT, text=True,
+        ).splitlines()[0],
+        "pyserini": metadata.version("pyserini"),
         "faiss_cpu": metadata.version("faiss-cpu"), "sparse_control": [x["docid"] for x in sparse],
     }
     if live:

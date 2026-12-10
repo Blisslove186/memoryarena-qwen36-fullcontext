@@ -28,6 +28,6 @@ fi
 shop_python=/study/envs/bench/bin/python
 export MEMORYARENA_SHOP_PYTHON="$shop_python"
 export MEMORYARENA_SHOP_SERVICE_PYTHON=/study/deploy/shop-legacy-python.sh
-bp=/study/envs/worker/bin/python
+bp=/study/deploy/worker-python.sh
 export JAVA_HOME="$("$shop_python" -c 'import jdk4py; print(jdk4py.JAVA_HOME)')"
 export PATH="$JAVA_HOME/bin:$PATH"
