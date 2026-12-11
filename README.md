@@ -29,6 +29,8 @@ python3 "$STUDY_ROOT/deploy/launch.py" 3,4 --embedding-gpus 6
 
 等待 AppWorld full585 结束时，交接程序同时接收 `--actor-gpus 3,4 --embedding-gpus 6`、前序作业身份和三张卡的物理 UUID，使用 `--detach` 在服务器后台运行。它核对前序作业的计划和容器身份、585 题的评分与原始轨迹、作业释放状态与三张卡的 UUID。当前阶段写入 `$STUDY_ROOT/logs/appworld-full585-handoff/status.json`。完成交接后的输出写入下方的独立目录。[交接程序](deploy/handoff_appworld.py)
 
+等待期间，交接进程会在 CPU 上预先核验运行文件。启动前复查文件身份、大小和时间戳，校验依据失效时重新核验。AppWorld 收齐结果并退出后，启动器按物理 UUID 确认设备空闲并持有协作锁，在容器启动前再次检查。两组本地 vLLM 服务并行加载，评测仍需通过实际检索、模型和购物服务检查。协作锁只对使用相同锁文件的作业有效。
+
 从已有等待队列切换卡号时，先核实旧等待进程已退出且没有启动记录，再使用 `--replace-waiting-config`。交接器在自己的锁内保存旧配置和状态，再登记新的三卡配置。
 
 准备脚本按分段下载大文件，断点恢复时复用已下载片段。8B embedding 权重可从固定的 ModelScope 镜像获取，合并后仍按 Hugging Face 固定快照的 SHA-256 校验。Search 使用 MAGE 任务包中的短答案评分。Search 的 Pyserini 使用完整 OpenJDK 21 和 `jdk.incubator.vector` 模块。[权重文件清单](deploy/assets/mage-embedding.json) · [OpenJDK 文件清单](deploy/assets/mage-jdk.json)

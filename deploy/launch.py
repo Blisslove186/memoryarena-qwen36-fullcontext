@@ -2,6 +2,7 @@
 import argparse,datetime,hashlib,json,os,re,signal,socket,subprocess,sys,time
 from contextlib import ExitStack
 from pathlib import Path
+from typing import NamedTuple
 from inventory import inventory_snapshot
 from check_weights import SPEC, check as check_weights
 
@@ -22,6 +23,10 @@ class ResourcesBusy(RuntimeError):
     """A pre-start reservation conflict. The handoff may recheck later."""
 
 
+class InventoryUnavailable(RuntimeError):
+    """No startup request was sent and current allocation cannot be verified."""
+
+
 def lock_now(file):
     import fcntl
     try:
@@ -32,14 +37,16 @@ def lock_now(file):
 
 def select(indices, ignore_container_id=None):
     snap=inventory_snapshot(details=False, ignore_container_id=ignore_container_id)
+    if snap['allocation']['status'] == 'active':
+        raise RuntimeError('group scheduler prevents ad-hoc use')
     if snap['warnings'] or snap['allocation']['status'] not in ('absent','inactive'):
-        raise RuntimeError('group scheduler or inventory prevents ad-hoc use')
+        raise InventoryUnavailable('GPU inventory or scheduler state is not verifiable: ' + '; '.join(snap['warnings']))
     by_index={int(g['index']):g for g in snap['gpus']}
     out=[by_index[i] for i in indices]
     for g in out:
         bound = any(note in g['reason'] for note in ('已有容器可见此卡', 'GPU 设备已映射到容器'))
         if g.get('state') == 'unknown':
-            raise RuntimeError(f"Cannot verify card {g['index']}")
+            raise InventoryUnavailable(f"Cannot verify card {g['index']}")
         if bound or not g['idle'] or g['compute_processes'] or g['memory_used']>64:
             raise ResourcesBusy(f"card {g['index']} unavailable")
     return out
@@ -91,14 +98,15 @@ def main():
         lock_root = lock_root.resolve(strict=True)  # Use the site's pre-established cooperative lock directory.
     else:
         lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    launch_locked(a, root, model, lock_root)
+
+
+def launch_locked(a, root, model, lock_root, *, expected=None, proof=None, target=None):
     os.umask(0o077)
-    run_lock = (root / '.study.lock').open('a')
-    try:
+    with (root / '.study.lock').open('a') as run_lock:
         lock_now(run_lock)
         prepared_launch(root, model, lock_root, a.indices, a.tp, a.reference_tp4, a.embedding_gpus, a.embedding_url,
-                        legacy_single_gpu=a.embedding_gpu is not None)
-    finally:
-        run_lock.close()
+                        legacy_single_gpu=a.embedding_gpu is not None, expected=expected, proof=proof, target=target)
 
 
 def require_same_devices(selected, expected):
@@ -106,33 +114,144 @@ def require_same_devices(selected, expected):
         raise RuntimeError('Physical GPU UUIDs differ from the approved mapping; check the handoff')
 
 
-def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpus, provided_url, *, legacy_single_gpu=False):
+class _Verification(NamedTuple):
+    ticket: object
+    target: tuple
+    cpu_sha256: str
+    stamps: tuple
+
+
+# One private, immutable verification per watcher. No cache file, environment
+# variable or serialized ticket can authorize reuse by a different process.
+_verified = None
+
+
+def _handoff_paths(config):
+    root, model, locks = (directory(name) for name in ('STUDY_ROOT', 'MODEL_DIR', 'GPU_LOCK_DIR'))
+    if root != Path(config['study']).resolve(strict=True) or locks != Path(config['lock_directory']).resolve(strict=True):
+        raise RuntimeError('Handoff directory differs from the armed study or cooperative locks')
+    ids = list(map(str, config['indices']))
+    args = arguments([','.join(ids[:2]), '--embedding-gpus', ','.join(ids[2:])])
+    if len(config['gpu_uuids']) != len(ids):
+        raise RuntimeError('Handoff GPU identity count mismatch')
+    target = (root, model, locks, json.dumps(config, sort_keys=True, separators=(',', ':')))
+    return root, model, locks, args, target
+
+
+def preverify_for_handoff(config):
+    """Validate the prepared files while the predecessor runs, without reserving devices."""
+    global _verified
+    _verified = None
+    root, model, _, args, target = _handoff_paths(config)
+    cpu_sha, stamps, _ = verify_inputs(root, model, len(args.embedding_gpus) == 1)
+    _verified = _Verification(object(), target, cpu_sha, stamps)
+    return _verified.ticket
+
+
+def launch_handoff(config, proof):
+    """Only pre-start contention or incomplete resource telemetry allows a retry."""
+    root, model, locks, args, target = _handoff_paths(config)
+    try:
+        launch_locked(args, root, model, locks, expected=list(config['gpu_uuids']), proof=proof, target=target)
+    except (ResourcesBusy, InventoryUnavailable) as exc:
+        print(exc, file=sys.stderr, flush=True)
+        return 75
+    return 0
+
+
+def _identity(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _file_identity(path):
+    # CPython on Windows can report birth time in Path.stat().st_ctime
+    # but change time in fstat(). Use the descriptor clock consistently.
+    if os.name == 'nt':
+        with path.open('rb') as source:
+            return _identity(os.fstat(source.fileno()))
+    return _identity(path.stat())
+
+
+def _stamps(paths):
+    return tuple((path, path.resolve(strict=True), _file_identity(path)) for path in paths)
+
+
+def _require_unchanged(stamps):
+    if _stamps(row[0] for row in stamps) != stamps:
+        raise RuntimeError('A verified file changed during validation or before Docker start')
+
+
+def _verify_hashes(root, files, stamps):
+    identity = {path: stat for path, _, stat in stamps}
+    for rel, digest in files.items():
+        path = root / rel
+        with path.open('rb') as source:
+            opened = _identity(os.fstat(source.fileno()))
+            if opened != identity[path]:
+                raise RuntimeError(f'preparation input changed before hashing: {rel}')
+            h = hashlib.sha256()
+            for block in iter(lambda: source.read(8 * 1024**2), b''):
+                h.update(block)
+            if _identity(os.fstat(source.fileno())) != opened or h.hexdigest() != digest:
+                raise RuntimeError(f'preparation inputs changed: {rel}')
+
+
+def verify_inputs(root, model, require_tp1, *, proof=None, target=None):
+    controls = [root / key for key in (
+        'protocol/cpu-ready.json', 'protocol/model-verified.json', 'protocol/manifest.json',
+        'protocol/deployment.json', 'envs/actor/.verified', '.public-study-mage-full-context-v3'
+    )]
     for key in ('protocol/manifest.json','envs/actor/.verified','protocol/cpu-ready.json'):
         if not (root/key).is_file():raise RuntimeError(f'missing preparation receipt {key}')
+    for source in ('launch.py', 'inventory.py', 'check_weights.py', 'model-files.json'):
+        controls.extend((Path(__file__).resolve().with_name(source), root / 'deploy' / source))
+    control_stamps = _stamps(dict.fromkeys(controls))
     for source in ('launch.py', 'inventory.py', 'check_weights.py', 'model-files.json'):
         local = Path(__file__).resolve().with_name(source)
         if local.read_bytes() != (root / 'deploy' / source).read_bytes():
             raise RuntimeError('Checkout differs from staged preparation. Invoke the staged deploy/launch.py or use a fresh study directory.')
-    readiness=json.loads((root/'protocol/cpu-ready.json').read_text())
+    cpu_raw = (root/'protocol/cpu-ready.json').read_bytes()
+    cpu_sha = hashlib.sha256(cpu_raw).hexdigest()
+    readiness = json.loads(cpu_raw)
     if readiness.get('protocol') != 'mage-full-context-reference-v5' or not (root/'.public-study-mage-full-context-v3').is_file():
         raise RuntimeError('Missing v3 five-domain CPU verification; prepare a fresh study directory')
-    if len(embedding_gpus) == 1 and not legacy_single_gpu:
+    if require_tp1:
         qualified = readiness.get('local_embedding_tp1', {})
         if (qualified.get('tensor_parallel_size') != 1 or qualified.get('runner') != 'pooling'
                 or 'logs/embedding-config-tp1-probe.json' not in readiness['files']):
             raise RuntimeError('Missing the single-GPU embedding CPU verification for the three-card profile')
-    for rel, digest in readiness['files'].items():
-        with (root / rel).open('rb') as source:
-            h = hashlib.sha256()
-            for block in iter(lambda: source.read(8 * 1024**2), b''):
-                h.update(block)
-        if h.hexdigest() != digest:
-            raise RuntimeError(f'preparation inputs changed: {rel}')
     record = json.loads((root / 'protocol/model-verified.json').read_bytes())
     spec = json.loads(SPEC.read_bytes())
     if record['revision'] != spec['revision']:
         raise RuntimeError('unverified weights')
+    inputs = [root / rel for rel in readiness['files']]
+    inputs.extend(model / rel for rel in record['files'])
+    stamps = control_stamps + _stamps(dict.fromkeys(inputs))
     check_weights(model, spec, record['files'])
+    issued = _verified
+    authorized = issued is not None and proof is issued.ticket and issued.target == target
+    if authorized and issued.cpu_sha256 != cpu_sha:
+        raise RuntimeError('CPU readiness changed after handoff preverification; verify and rearm')
+    reuse = authorized and issued.stamps == stamps
+    if not reuse:
+        _verify_hashes(root, readiness['files'], stamps)
+        if authorized:
+            # The model's ordinary receipt stores only size and mtime. A
+            # replacement can preserve both, but it cannot inherit this inode
+            # and ctime. Recheck the pinned object hashes in that case.
+            previous = {path: (resolved, identity) for path, resolved, identity in issued.stamps}
+            weights = {model / rel for rel in record['files']}
+            if any(previous.get(path) != (resolved, identity)
+                   for path, resolved, identity in stamps if path in weights):
+                check_weights(model, spec)
+    _require_unchanged(stamps)
+    return cpu_sha, stamps, reuse
+
+
+def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpus, provided_url, *,
+                    legacy_single_gpu=False, expected=None, proof=None, target=None):
+    cpu_sha, stamps, reuse = verify_inputs(root, model, len(embedding_gpus) == 1 and not legacy_single_gpu,
+                                           proof=proof, target=target)
     os.umask(0o077)
     deployment = json.loads((root / 'protocol/deployment.json').read_bytes())
     image = deployment['image_id']
@@ -142,12 +261,13 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         selected_ids = ids + embedding_gpus
         cards=select(selected_ids);uuids=[g['uuid'] for g in cards]
         handoff = os.environ.get('MEMORYARENA_EXPECTED_GPU_UUIDS')
-        expected = handoff.split(',') if handoff is not None else None
+        if expected is None and handoff is not None:
+            expected = handoff.split(',')
         require_same_devices(uuids, expected)
         for uid in sorted(uuids):
             f=stack.enter_context((lock_root/uid).open('a'))
             lock_now(f)
-        time.sleep(3)
+        time.sleep(0.2 if reuse else 3)
         require_same_devices([g['uuid'] for g in select(selected_ids)], uuids)
         now=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         from urllib.parse import urlsplit
@@ -169,7 +289,8 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         output = '/study/runs/' + profile
         hardware = dict(image=image, actor_cards=cards[:tp], tp=tp, model_port=model_port, shop_port=shop_port,
                         embedding_cards=cards[tp:], embedding_url=embed_url, embedding_tp=len(embedding_gpus) or None,
-                        protocol_profile=profile, output=output)
+                        protocol_profile=profile, output=output, cpu_readiness_sha256=cpu_sha,
+                        reused_preverification=reuse)
         name=f'memoryarena-mage-v3-{os.getuid()}'+ref
         cmd=['create','--name',name,'--network','host','--shm-size','16g','--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL','--security-opt','no-new-privileges','--gpus','"device='+','.join(uuids)+'"','-v',f'{root}:/study','-v',f'{root}/repos/MemoryArena:/workspace/MemoryArena:ro','-v',f'{root}/repos/MAGE:/workspace/MAGE:ro','-v',f'{model}:/model:ro','--workdir','/workspace/MAGE']
         env = dict(TP=tp, MODEL_PORT=model_port, SHOP_PORT=shop_port, LAUNCH_ID=now,
@@ -190,6 +311,7 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         def check_before_start(cid):
             # inventory includes created containers. Ignore exactly the immutable
             # ID of this not-yet-started container and account for every other one.
+            _require_unchanged(stamps)
             require_same_devices([g['uuid'] for g in select(selected_ids, ignore_container_id=cid)], uuids)
             # The handoff treats this receipt as a launch commitment. A busy
             # device discovered while docker create was in progress may be retried.

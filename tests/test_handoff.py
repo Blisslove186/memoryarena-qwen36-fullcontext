@@ -47,6 +47,7 @@ class HandoffTests(unittest.TestCase):
                         prior_id="0" * 64, prior_name="fixture", gpu_uuids=list("abcd"), indices=[0, 3, 4, 6],
                         lock_directory=str(base / "locks"))
         self.collect = Mock(return_value={"total": 585})
+        self.prepare = Mock(return_value=object())
         self.launch = Mock(return_value=0)
         self.ready = dict(state="complete", result=str(self.a / "results.json"))
         put(self.a / "queue-status.json", self.ready)
@@ -59,7 +60,7 @@ class HandoffTests(unittest.TestCase):
             (self.a / name).touch()
 
     def wait(self, **kwargs):
-        defaults = dict(interval=0, telemetry=lambda: [], cards=lambda ids: list(self.cfg["gpu_uuids"]),
+        defaults = dict(telemetry=lambda: [], prepare=self.prepare,
                         launch=self.launch, collect=self.collect, pause=Mock(side_effect=AssertionError("extra poll")))
         if os.name != "posix":
             locks = patch.object(handoff, "lockfile", lambda *args, **kw: nullcontext())
@@ -70,28 +71,85 @@ class HandoffTests(unittest.TestCase):
 
     def test_waits_for_release_and_every_idle_card_and_launches_only_once(self):
         # A replacement with the same predecessor name must also be gone.
-        running = Mock(side_effect=[[(self.cfg["prior_id"], "renamed")], [("other", "fixture")], [], [], []])
-        idle = Mock(side_effect=[RuntimeError("embedding GPU still busy"), list("abcd"), list("abcd")])
+        running = Mock(side_effect=[[(self.cfg["prior_id"], "renamed")], [("other", "fixture")], [], []])
         self.launch.side_effect = [75, 0]
-        self.assertEqual(self.wait(telemetry=running, cards=idle, pause=Mock()), 0)
+        delays = Mock()
+        self.assertEqual(self.wait(telemetry=running, pause=delays), 0)
         self.assertEqual(self.launch.call_count, 2)  # first admission lost, no inference
+        self.assertTrue(all(args[0][0] == handoff.BUSY_POLL_SECONDS for args in delays.call_args_list))
+        for args in self.launch.call_args_list:
+            self.assertIs(args[0][-1], self.prepare.return_value)
         self.assertEqual(self.collect.call_count, 1)
         self.assertEqual(self.wait(), 0)
+        self.prepare.assert_called_once_with(self.cfg)
         self.assertEqual(self.launch.call_count, 2)
         self.assertEqual(checks.read(self.logs / "status.json")["state"], "completed")
 
     def test_partial_progress_stale_uuid_and_unknown_launch_outcome_never_dispatch(self):
         put(self.a / "queue-status.json", dict(state="running"))
+        telemetry = Mock()
         with self.assertRaisesRegex(AssertionError, "extra poll"):
-            self.wait()
-        self.collect.assert_not_called()
+            self.wait(telemetry=telemetry)
+        self.collect.assert_called_once()
+        telemetry.assert_not_called()
+        self.launch.assert_not_called()
         put(self.a / "queue-status.json", self.ready)
+        self.launch.side_effect = ValueError("GPU mapping changed before start")
         with self.assertRaisesRegex(ValueError, "GPU mapping"):
-            self.wait(cards=lambda ids: list("dbca"))
-        self.launch.assert_not_called()
-        put(self.logs / "launch-intent.json", {})
+            self.wait()
+        self.assertTrue((self.logs / "launch-intent.json").is_file())
         self.assertEqual(self.wait(), 1)
+        self.launch.assert_called_once()
+
+    def test_early_publication_verification_and_fast_file_only_polling(self):
+        put(self.a / "queue-status.json", dict(state="running"))
+        result = self.a / "results.json"
+        result.unlink()
+        telemetry = Mock(return_value=[])
+        ticks = []
+
+        def tick(delay):
+            self.assertEqual(delay, 0.2)
+            self.assertFalse((self.logs / "launch-intent.json").exists())
+            self.prepare.assert_called_once_with(self.cfg)
+            self.launch.assert_not_called()
+            telemetry.assert_not_called()
+            ticks.append(delay)
+            if len(ticks) == 1:
+                self.collect.assert_not_called()
+                put(result, {"final": True})
+            else:
+                self.assertEqual(len(ticks), 2)
+                self.collect.assert_called_once()
+                put(self.a / "queue-status.json", self.ready)
+
+        self.assertEqual(self.wait(pause=tick, telemetry=telemetry), 0)
+        self.assertEqual(len(ticks), 2)
+        self.collect.assert_called_once()
+        telemetry.assert_called_once()
+        self.assertEqual(checks.read(self.logs / "preverified.json")["pid"], os.getpid())
+
+    def test_aggregate_changed_or_unreadable_during_teardown_forces_reverification(self):
+        put(self.a / "queue-status.json", dict(state="running"))
+        self.collect.side_effect = [{"total": 585}, ValueError("trajectory digest changed")]
+
+        def replace_aggregate(_):
+            put(self.a / "challenge-trajectories.json", {"new": True})
+            put(self.a / "queue-status.json", self.ready)
+
+        with self.assertRaisesRegex(ValueError, "digest changed"):
+            self.wait(pause=replace_aggregate)
+        self.assertEqual(self.collect.call_count, 2)
         self.launch.assert_not_called()
+        self.assertFalse((self.logs / "launch-intent.json").exists())
+
+    def test_stale_preverified_marker_never_authorizes_a_new_process(self):
+        put(self.logs / "preverified.json", {"pid": 1234, "indices": self.cfg["indices"]})
+        self.prepare.side_effect = RuntimeError("CPU readiness mismatch")
+        with self.assertRaisesRegex(RuntimeError, "readiness mismatch"):
+            self.wait()
+        self.launch.assert_not_called()
+        self.assertFalse((self.logs / "launch-intent.json").exists())
 
     def test_post_start_errors_and_independent_launch_are_never_retried(self):
         self.launch.return_value = 1
@@ -103,20 +161,21 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.wait(), 1)
         self.assertEqual(self.launch.call_count, 1)
 
-    def test_three_card_handoff_uses_same_frozen_indices_for_probe_and_command(self):
+    def test_three_card_handoff_uses_same_frozen_devices_for_verification_and_launch(self):
         previous = self.cfg
         self.cfg = {**previous, "prior_id": "1" * 64, "indices": [3, 4, 6], "gpu_uuids": list("bcd")}
         # Historical receipts for the old four-card/unsuffixed TP1 outputs
         # must not masquerade as a new attempt against the embedtp1 output.
         put(self.study / "logs/2020-hardware.json", {"embedding_tp": 2, "tp": 2})
         put(self.study / "protocol/service-mage-full-context-reference-v5.json", {})
-        probe = Mock(return_value=list("bcd"))
-        with patch.object(handoff.subprocess, "call", return_value=0) as child:
-            self.assertEqual(self.wait(cards=probe, launch=handoff.launch_once), 0)
-        probe.assert_called_once_with([3, 4, 6])
-        command = child.call_args[0][0]
-        self.assertEqual(command[-3:], ["3,4", "--embedding-gpus", "6"])
-        self.assertEqual(child.call_args[1]["env"]["MEMORYARENA_EXPECTED_GPU_UUIDS"], "b,c,d")
+        launcher = importlib.import_module("launch")
+        with patch.object(launcher, "preverify_for_handoff") as probe, \
+                patch.object(launcher, "launch_handoff", return_value=0) as invoke:
+            self.assertEqual(self.wait(prepare=handoff.preverify, launch=handoff.launch_once), 0)
+        probe.assert_called_once_with(self.cfg)
+        invoke.assert_called_once_with(self.cfg, probe.return_value)
+        self.assertEqual(invoke.call_args[0][0]["indices"], [3, 4, 6])
+        self.assertEqual(invoke.call_args[0][0]["gpu_uuids"], list("bcd"))
         self.assertEqual(checks.read(self.logs / "completed.json")["config"], self.cfg)
 
     def test_migrate_only_an_undispatched_waiter_of_the_same_study(self):
@@ -162,12 +221,15 @@ class HandoffTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "requires Linux flock")
     def test_real_predecessor_flocks_and_release_before_successor(self):
         import fcntl
+        telemetry = Mock()
         for name in ("queue.lock", "execution.lock"):
             with (self.a / name).open("rb") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 with self.assertRaisesRegex(AssertionError, "extra poll"):
-                    self.wait()
-        self.collect.assert_not_called()
+                    self.wait(telemetry=telemetry)
+        self.assertEqual(self.collect.call_count, 2)
+        telemetry.assert_not_called()
+        self.launch.assert_not_called()
 
         def launch(*args):
             with handoff.lockfile(self.a / "queue.lock", exclusive=True), handoff.lockfile(self.a / "execution.lock", exclusive=True):

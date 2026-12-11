@@ -37,9 +37,7 @@ class FourGPU(unittest.TestCase):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 launch.arguments(args)
 
-    def prepared(self, base, receipts, selections, *, cards=None, legacy_single_gpu=False, qualified=True):
-        cards = self.cards if cards is None else cards
-        indices = [c["index"] for c in cards]
+    def stage_files(self, base, qualified=True):
         for d in ["deploy", "envs/actor", "protocol", "logs", "locks", "model"]:
             (base / d).mkdir(parents=True)
         for filename in ["launch.py", "inventory.py", "check_weights.py", "model-files.json"]:
@@ -57,6 +55,11 @@ class FourGPU(unittest.TestCase):
             ready["files"][receipt] = hashlib.sha256(blob).hexdigest()
         (base / "protocol/cpu-ready.json").write_text(json.dumps(ready))
         (base / "protocol/model-verified.json").write_text(json.dumps({"revision": json.loads(launch.SPEC.read_bytes())["revision"], "files": {}}))
+
+    def prepared(self, base, receipts, selections, *, cards=None, legacy_single_gpu=False, qualified=True):
+        cards = self.cards if cards is None else cards
+        indices = [c["index"] for c in cards]
+        self.stage_files(base, qualified)
         uuids = [c["uuid"] for c in cards]
         previous = os.umask(0o077)
         with ExitStack() as cm:
@@ -80,6 +83,127 @@ class FourGPU(unittest.TestCase):
             self.assertEqual([Path(call.args[0].name).name for call in locks.call_args_list], sorted(uuids))
             self.assertTrue(all(call.args[0] == indices for call in select.call_args_list))
             self.assertEqual([c.kwargs for c in select.call_args_list], [{}, {}, {"ignore_container_id": "a" * 64}])
+
+    def handoff_fixture(self, cm):
+        base = Path(cm.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.stage_files(base)
+        cm.callback(os.umask, os.umask(0o077))
+        cm.enter_context(patch.object(launch, "_verified", None))
+        cm.enter_context(patch.dict(os.environ, STUDY_ROOT=str(base), MODEL_DIR=str(base / "model"),
+                                    GPU_LOCK_DIR=str(base / "locks")))
+        cm.enter_context(patch.object(launch, "check_weights"))
+        cm.enter_context(patch.object(launch.os, "getuid", return_value=1000, create=True))
+        cm.enter_context(patch.object(launch.os, "getgid", return_value=1000, create=True))
+        cm.enter_context(patch.object(formal_sandbox, "broker", return_value=nullcontext(base / "broker.sock")))
+        config = dict(study=str(base), lock_directory=str(base / "locks"), indices=[3, 4, 6],
+                      gpu_uuids=[c["uuid"] for c in self.cards[1:]], plan_sha256="a" * 64)
+        return base, config
+
+    def test_handoff_warm_path_hashes_before_locks_and_rechecks_all_three_times(self):
+        with ExitStack() as cm:
+            base, config = self.handoff_fixture(cm)
+            hashes = cm.enter_context(patch.object(launch, "_verify_hashes", wraps=launch._verify_hashes))
+            locks = cm.enter_context(patch.object(launch, "lock_now"))
+            docker = cm.enter_context(patch.object(launch, "docker", return_value="image"))
+            pause = cm.enter_context(patch.object(launch.time, "sleep"))
+            selected = cm.enter_context(patch.object(launch, "select", return_value=self.cards[1:]))
+            def staged(*args, before_start):
+                before_start("a" * 64)
+            cm.enter_context(patch.object(launch, "supervise", side_effect=staged))
+            ticket = launch.preverify_for_handoff(config)
+            hashes.assert_called_once()
+            locks.assert_not_called()
+            selected.assert_not_called()
+            docker.assert_not_called()
+            self.assertFalse((base / ".study.lock").exists())
+            self.assertEqual(launch.launch_handoff(config, ticket), 0)
+            hashes.assert_called_once()
+            self.assertEqual([Path(c.args[0].name).name for c in locks.call_args_list],
+                             [".study.lock", *sorted(config["gpu_uuids"])])
+            self.assertEqual(selected.call_count, 3)
+            pause.assert_called_once_with(0.2)
+            hardware = json.loads(next((base / "logs").glob("*-hardware.json")).read_bytes())
+            self.assertTrue(hardware["reused_preverification"])
+
+    def test_invalid_token_changed_target_and_stale_inputs_cannot_skip_hashes(self):
+        with ExitStack() as cm:
+            base, config = self.handoff_fixture(cm)
+            cm.enter_context(patch.object(launch, "lock_now"))
+            cm.enter_context(patch.object(launch, "docker", return_value="image"))
+            cm.enter_context(patch.object(launch, "select", side_effect=launch.ResourcesBusy("in use")))
+            cm.enter_context(redirect_stderr(io.StringIO()))
+            ticket = launch.preverify_for_handoff(config)
+            hashes = cm.enter_context(patch.object(launch, "_verify_hashes", wraps=launch._verify_hashes))
+            self.assertEqual(launch.launch_handoff(config, ticket), 75)
+            hashes.assert_not_called()
+            for index, (target, token) in enumerate(((config, object()), (config, None),
+                                                     (dict(config, plan_sha256="b" * 64), ticket)), 1):
+                self.assertEqual(launch.launch_handoff(target, token), 75)
+                self.assertEqual(hashes.call_count, index)
+            path = base / "logs/embedding-config-tp1-probe.json"
+            stamp = path.stat()
+            replacement = path.with_suffix(".replacement")
+            replacement.write_bytes(b"!" * stamp.st_size)
+            os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            replacement.replace(path)
+            with self.assertRaisesRegex(RuntimeError, "preparation inputs changed"):
+                launch.launch_handoff(config, ticket)
+            self.assertEqual(hashes.call_count, 4)
+            ready = base / "protocol/cpu-ready.json"
+            ready.write_bytes(ready.read_bytes() + b" ")
+            with self.assertRaisesRegex(RuntimeError, "CPU readiness changed"):
+                launch.launch_handoff(config, ticket)
+
+    def test_preverification_rejects_mutation_between_lock_and_container_start(self):
+        with ExitStack() as cm:
+            base, config = self.handoff_fixture(cm)
+            cm.enter_context(patch.object(launch, "lock_now"))
+            cm.enter_context(patch.object(launch.time, "sleep"))
+            cm.enter_context(patch.object(launch, "docker", return_value="image"))
+            cm.enter_context(patch.object(launch, "select", return_value=self.cards[1:]))
+            def staged(*args, before_start):
+                (base / "protocol/manifest.json").write_bytes(b"changed after lock")
+                before_start("a" * 64)
+            cm.enter_context(patch.object(launch, "supervise", side_effect=staged))
+            ticket = launch.preverify_for_handoff(config)
+            with self.assertRaisesRegex(RuntimeError, "before Docker start"):
+                launch.launch_handoff(config, ticket)
+            self.assertFalse(list((base / "logs").glob("*-hardware.json")))
+
+    def test_handoff_docker_inventory_churn_waits_but_uuid_changes_abort(self):
+        with ExitStack() as cm:
+            base, config = self.handoff_fixture(cm)
+            cm.enter_context(patch.object(launch, "lock_now"))
+            cm.enter_context(patch.object(launch, "docker", return_value="image"))
+            cm.enter_context(redirect_stderr(io.StringIO()))
+            ticket = launch.preverify_for_handoff(config)
+            unavailable = dict(warnings=["Docker container list changed"], allocation={"status": "absent"}, gpus=[])
+            with patch.object(launch, "inventory_snapshot", return_value=unavailable):
+                self.assertEqual(launch.launch_handoff(config, ticket), 75)
+            with patch.object(launch, "select", return_value=self.cards[:3]), self.assertRaisesRegex(RuntimeError, "UUIDs"):
+                launch.launch_handoff(config, ticket)
+            self.assertFalse(list((base / "logs").glob("*-hardware.json")))
+
+    def test_same_size_mtime_model_replacement_requires_strong_weight_verification(self):
+        with ExitStack() as cm:
+            base, config = self.handoff_fixture(cm)
+            weight = base / "model/fake.safetensors"
+            weight.write_bytes(b"abc")
+            stamp = weight.stat()
+            record = base / "protocol/model-verified.json"
+            data = json.loads(record.read_bytes())
+            data["files"][weight.name] = [stamp.st_size, stamp.st_mtime_ns]
+            record.write_text(json.dumps(data))
+            ticket = launch.preverify_for_handoff(config)
+            replacement = weight.with_suffix(".new")
+            replacement.write_bytes(b"xyz")
+            os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            replacement.replace(weight)
+            cm.enter_context(patch.object(launch, "lock_now"))
+            launch.check_weights.side_effect = [None, ValueError("changed model")]
+            with self.assertRaisesRegex(ValueError, "changed model"):
+                launch.launch_handoff(config, ticket)
+            self.assertEqual(len(launch.check_weights.call_args.args), 2)
 
     def test_physical_mapping_lock_recheck_and_docker_devices(self):
         receipts = []
@@ -202,12 +326,19 @@ class FourGPU(unittest.TestCase):
                 p = base / path
                 p.write_text('#!/usr/bin/env bash\n' + commands)
                 p.chmod(0o755)
+            # Neither service may wait for the other to become ready before
+            # beginning its device checks. A serial launcher times out here.
             stub("envs/actor/bin/python", 'printf "%s|%s\\n" "$CUDA_VISIBLE_DEVICES" "$*" >> gpu.log\n'
-                 'if [[ "$1" == "-m" ]]; then exec sleep 30; fi\n')
-            stub("tools/search", 'echo "search|$CUDA_VISIBLE_DEVICES" >> cpu.log\n')
+                 'if [[ "$1" == "-m" ]]; then exec sleep 30; fi\n'
+                 'if [[ "$1" == "-c" ]]; then touch embed-check; else touch actor-check; fi\n'
+                 'for i in {1..80}; do [[ -f actor-check && -f embed-check ]] && exit 0; sleep 0.05; done\n'
+                 'exit 1\n')
+            stub("tools/search", '[[ -f actor-check && -f embed-check ]] || exit 1\n'
+                 'echo "search|$CUDA_VISIBLE_DEVICES" >> cpu.log\n')
             stub("tools/shop", 'echo "shop|$CUDA_VISIBLE_DEVICES" >> cpu.log\nexec sleep 30\n')
             stub("tools/worker", 'echo "worker|$CUDA_VISIBLE_DEVICES" >> cpu.log\n')
-            stub("tools/curl", "exit 0\n")
+            stub("tools/curl", 'for i in {1..80}; do [[ -f actor-check && -f embed-check ]] && exit 0; sleep 0.05; done\n'
+                 'exit 1\n')
             env = dict(os.environ, LAUNCH_ID="stub", ACTOR_GPU_UUIDS="GPU-A,GPU-B", EMBED_GPU_UUIDS=embed_mask,
                        MAGE_EMBEDDING_SOURCE="managed", EMBED_TP=embed_tp, TP="2", EMBED_PORT="8082",
                        MODEL_PORT="8083", SHOP_PORT="8084", EXPERIMENT_OUTPUT="./result",

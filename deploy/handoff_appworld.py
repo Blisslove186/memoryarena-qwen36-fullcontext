@@ -1,7 +1,7 @@
 """Wait for the native full585 collection and the approved GPUs, then launch once."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -11,11 +11,14 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 
 from handoff_collection import digest, read, require, verify_collection
 
 
 BUSY_EXIT = 75
+FILE_POLL_SECONDS = 0.2
+BUSY_POLL_SECONDS = 5
 
 
 def atomic(path, data):
@@ -52,7 +55,7 @@ def status(directory, state, **fields):
         atomic(path, dict(updated_utc=datetime.now(timezone.utc).isoformat(), **data))
 
 
-def released(root, prior_id, prior_name, running):
+def producer_complete(root):
     """Both native producer locks are held shared by the caller during this check."""
     q, p = read(root / "queue-status.json"), read(root / "progress.json")
     if q["state"] != "complete" or p["state"] != "complete":
@@ -62,9 +65,7 @@ def released(root, prior_id, prior_name, running):
             p["archived"] == {"normal": 54, "challenge": 126} and
             p["new_tasks"] == {"normal": 114, "challenge": 291},
             "Inconsistent AppWorld completion receipts")
-    # The producer removes its own --rm container before writing queue complete.
-    # A name match also catches a replacement attempt after the original one.
-    return not any(cid == prior_id or name == prior_name for cid, name in running)
+    return True
 
 
 def docker_rows():
@@ -73,21 +74,22 @@ def docker_rows():
     return [line.split("\t", 1) for line in rows.splitlines()]
 
 
-def gpu_cards(indices):
-    from launch import select
-    return [g["uuid"] for g in select(indices)]
+def preverify(config):
+    from launch import preverify_for_handoff
+    return preverify_for_handoff(config)
 
 
-def launch_once(study, directory, config):
-    # launch.py reuses the predecessor's shared UUID locks, then samples GPU
-    # telemetry again and compares the physical UUID order before docker create.
-    env = dict(os.environ, MEMORYARENA_EXPECTED_GPU_UUIDS=",".join(config["gpu_uuids"]))
-    ids = list(map(str, config["indices"]))
-    cmd = [sys.executable, "-B", str(study / "deploy/launch.py"), ",".join(ids[:2]),
-           "--embedding-gpus", ",".join(ids[2:])]
-    with (directory / "memoryarena-launch.log").open("ab") as log:
-        return subprocess.call(cmd, cwd=str(study), stdin=subprocess.DEVNULL,
-                               stdout=log, stderr=subprocess.STDOUT, env=env)
+def launch_once(directory, config, proof):
+    from launch import launch_handoff
+    # The in-process proof cannot be restored from a file. The launcher still
+    # checks the live allocation before and after locking and before Docker start.
+    with (directory / "memoryarena-launch.log").open("a", encoding="utf-8", buffering=1) as log:
+        with redirect_stdout(log), redirect_stderr(log):
+            try:
+                return launch_handoff(config, proof)
+            except Exception:
+                traceback.print_exc()
+                raise
 
 
 def prior_memoryarena_launch(study, config):
@@ -124,7 +126,7 @@ def pin_config(directory, config, replace_waiting):
     require(not any((directory / name).exists() for name in ("launch-intent.json", "completed.json")),
             "Previous launch may have started; keep the existing intent and outputs")
     old_state = read(directory / "status.json")
-    require(old_state["state"] in ("checking_predecessor", "waiting_for_appworld", "waiting_for_appworld_release",
+    require(old_state["state"] in ("checking_predecessor", "preverifying_launch", "waiting_for_appworld", "waiting_for_appworld_release",
                                     "waiting_for_docker_telemetry", "verifying_appworld_raw_trajectories",
                                     "waiting_for_all_four_idle", "waiting_for_idle_gpus"),
             "Previous watcher did not stop in a pre-launch state")
@@ -138,10 +140,26 @@ def pin_config(directory, config, replace_waiting):
     atomic(pinned, config)
 
 
-def wait(config, directory, *, interval=15, telemetry=docker_rows, cards=gpu_cards, launch=launch_once,
-         collect=verify_collection, pause=time.sleep):
+def collection_stamp(root):
+    """Identify the atomically published inputs without rereading the trajectories."""
+    names = ("plan.json", "results.json", "normal-trajectories.json", "challenge-trajectories.json")
+    return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+                 for s in ((root / name).stat() for name in names))
+
+
+def check_collection(root, directory, plan_sha, collect):
+    status(directory, "verifying_appworld_raw_trajectories")
+    before = collection_stamp(root)
+    verified = collect(root, plan_sha)
+    require(collection_stamp(root) == before, "AppWorld collection changed while it was being verified")
+    atomic(directory / "appworld-verified.json", verified)
+    return before, verified
+
+
+def wait(config, directory, *, interval=FILE_POLL_SECONDS, telemetry=docker_rows, prepare=preverify,
+         launch=launch_once, collect=verify_collection, pause=time.sleep):
     predecessor, study = Path(config["predecessor"]), Path(config["study"])
-    plan_sha, expected = config["plan_sha256"], config["gpu_uuids"]
+    plan_sha = config["plan_sha256"]
     receipt = directory / "completed.json"
     intent = directory / "launch-intent.json"
     if receipt.is_file():
@@ -149,71 +167,93 @@ def wait(config, directory, *, interval=15, telemetry=docker_rows, cards=gpu_car
         status(directory, "completed")
         return 0
     if intent.exists():
-        # The prior supervisor might have died after Docker accepted the start.
-        # The existing daemon/container can continue; never blindly repeat @1.
+        # A supervisor could have died after Docker accepted the start.
         status(directory, "previous_launch_requires_reconciliation")
         return 1
-    verified = None
-    stamps = None
+    if prior_memoryarena_launch(study, config):
+        status(directory, "independent_launch_present")
+        return 1
+
+    status(directory, "preverifying_launch")
+    proof = prepare(config)
+    # Only an audit marker. Every new process obtains a fresh in-memory proof.
+    atomic(directory / "preverified.json", dict(pid=os.getpid(), indices=config["indices"],
+           verified_utc=datetime.now(timezone.utc).isoformat()))
+    status(directory, "waiting_for_appworld")
+    stamps, verified = None, None
+    checked_early = False
     while True:
-        stage = "waiting_for_appworld"
-        if read(predecessor / "queue-status.json").get("state") == "failed":
+        state = read(predecessor / "queue-status.json")["state"]
+        if state == "failed":
             raise RuntimeError("The AppWorld queue reported failure before completing its collection")
-        if (predecessor / "results.json").is_file():
-            with ExitStack() as locks:
-                try:
-                    for name in ("queue.lock", "execution.lock"):
-                        locks.enter_context(lockfile(predecessor / name))
-                except BlockingIOError:
-                    stage = "waiting_for_appworld_release"
-                else:
-                    try:
-                        containers = telemetry()
-                    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
-                        locks.close()
-                        status(directory, "waiting_for_docker_telemetry", reason=str(exc))
-                        pause(interval)
-                        continue
-                    if released(predecessor, config["prior_id"], config["prior_name"], containers):
-                        require(digest(predecessor / "plan.json") == plan_sha, "Predecessor plan changed")
-                        tracked = [predecessor / name for name in ("results.json", "normal-trajectories.json",
-                                                                  "challenge-trajectories.json")]
-                        current = [(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-                                   for s in (p.stat() for p in tracked)]
-                        if current != stamps:
-                            status(directory, "verifying_appworld_raw_trajectories")
-                            verified = collect(predecessor, plan_sha)
-                            atomic(directory / "appworld-verified.json", verified)
-                            stamps = current
-                        try:
-                            uuids = cards(config["indices"])
-                        except (BlockingIOError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                            status(directory, "waiting_for_idle_gpus", indices=config["indices"], reason=str(exc))
-                        else:
-                            require(list(uuids) == expected, "Physical GPU mapping changed since this handoff was armed")
-                            if prior_memoryarena_launch(study, config):
-                                status(directory, "independent_launch_present")
-                                return 1
-                            atomic(intent, {"config": config, "collection": verified})
-                            status(directory, "memoryarena_launching")
-                            locks.close()  # Leave the predecessor's files unlocked throughout the successor.
-                            code = launch(study, directory, config)
-                            if code == 0:
-                                atomic(receipt, {"config": config, "collection": verified, "launcher_exit": 0})
-                                status(directory, "completed")
-                                return 0
-                            if code != BUSY_EXIT or prior_memoryarena_launch(study, config):
-                                status(directory, "launcher_stopped", exit_code=code)
-                                return 1
-                            # 75 is reserved for confirmed pre-start GPU/lock contention.
-                            os.replace(intent, directory / "last-prestart-contention.json")
-                            status(directory, "waiting_for_idle_gpus", indices=config["indices"], reason="pre-start contention")
-                        stage = None
-                    else:
-                        stage = "waiting_for_appworld_release"
-        if stage:
-            status(directory, stage)
-        pause(interval)
+        if not (predecessor / "results.json").is_file():
+            pause(interval)
+            continue
+        if not checked_early:
+            # The native collector publishes results.json last by atomic rename.
+            # This read-only work overlaps service teardown. Never acquire a GPU
+            # reservation, query GPUs or poll Docker while AppWorld is active.
+            checked_early = True
+            try:
+                stamps, verified = check_collection(predecessor, directory, plan_sha, collect)
+            except (OSError, KeyError, ValueError, TypeError):
+                if state == "complete":
+                    raise
+                # A producer that is still settling its files gets one final
+                # verification under both producer locks, never a partial pass.
+            status(directory, "waiting_for_appworld_release")
+            state = read(predecessor / "queue-status.json")["state"]
+        if state != "complete":
+            pause(interval)
+            continue
+
+        with ExitStack() as locks:
+            try:
+                for name in ("queue.lock", "execution.lock"):
+                    locks.enter_context(lockfile(predecessor / name))
+            except BlockingIOError:
+                locks.close()
+                pause(interval)
+                continue
+            if not producer_complete(predecessor):
+                locks.close()
+                pause(interval)
+                continue
+            if stamps != collection_stamp(predecessor):
+                stamps, verified = check_collection(predecessor, directory, plan_sha, collect)
+            require(digest(predecessor / "plan.json") == plan_sha, "Predecessor plan changed")
+            try:
+                containers = telemetry()
+            except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+                locks.close()
+                status(directory, "waiting_for_docker_telemetry", reason=str(exc))
+                pause(BUSY_POLL_SECONDS)
+                continue
+            # Check the name too, in case the producer replaced its container.
+            if any(cid == config["prior_id"] or name == config["prior_name"] for cid, name in containers):
+                locks.close()
+                status(directory, "waiting_for_appworld_release")
+                pause(BUSY_POLL_SECONDS)
+                continue
+            if prior_memoryarena_launch(study, config):
+                status(directory, "independent_launch_present")
+                return 1
+            atomic(intent, {"config": config, "collection": verified})
+            status(directory, "memoryarena_launching")
+
+        code = launch(directory, config, proof)
+        if code == 0:
+            atomic(receipt, {"config": config, "collection": verified, "launcher_exit": 0})
+            status(directory, "completed")
+            return 0
+        if code != BUSY_EXIT or prior_memoryarena_launch(study, config):
+            status(directory, "launcher_stopped", exit_code=code)
+            return 1
+        # Only certified pre-start contention or incomplete telemetry may retry.
+        os.replace(intent, directory / "last-prestart-contention.json")
+        status(directory, "waiting_for_idle_gpus", indices=config["indices"],
+               reason="pre-start contention or incomplete telemetry")
+        pause(BUSY_POLL_SECONDS)
 
 
 def main(argv=None):

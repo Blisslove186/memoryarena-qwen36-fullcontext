@@ -20,25 +20,20 @@ trap cleanup_services EXIT
 trap 'exit 143' TERM INT
 # Host inventory and locks are already verified. CPU workers keep an empty mask.
 export CUDA_VISIBLE_DEVICES='' VLLM_HOST_IP=127.0.0.1
-if [[ "$MAGE_EMBEDDING_SOURCE" == managed ]]; then
-    CUDA_VISIBLE_DEVICES="${EMBED_GPU_UUIDS:?}" "$actor" -c 'import os,torch; assert torch.cuda.device_count() == int(os.environ["EMBED_TP"])'
-    CUDA_VISIBLE_DEVICES="$EMBED_GPU_UUIDS" "$actor" -m vllm.entrypoints.cli.main serve /study/assets/mage-embedding \
+# Each background shell checks only its assigned devices, then execs the
+# actual service. This keeps both PIDs under the existing cleanup trap.
+start_embedding() {
+    export CUDA_VISIBLE_DEVICES="${EMBED_GPU_UUIDS:?}"
+    "$actor" -c 'import os,torch; assert torch.cuda.device_count() == int(os.environ["EMBED_TP"])'
+    exec "$actor" -m vllm.entrypoints.cli.main serve /study/assets/mage-embedding \
         --served-model-name Qwen/Qwen3-Embedding-8B --host 127.0.0.1 --port "${EMBED_PORT:?}" \
         --tensor-parallel-size "${EMBED_TP:?}" --data-parallel-size 1 \
-        --gpu-memory-utilization 0.92 --max-model-len 40960 >"$prefix-embedding.log" 2>&1 &
-    embed_pid=$!
-    children+=("$embed_pid")
-    ready=false
-    for i in $(seq 1 600); do
-        kill -0 "$embed_pid" || { tail -60 "$prefix-embedding.log"; exit 1; }
-        if curl --noproxy '*' -fsS --max-time 4 "${VLLM_EMBEDDING_URL%/embeddings}/models" >/dev/null; then ready=true; break; fi
-        sleep 3
-    done
-    if ! "$ready"; then echo 'Embedding service startup deadline reached' >&2; exit 1; fi
-fi
-# Only this bounded qualification makes live Search calls before the actor sequence starts.
-timeout 10m "$MEMORYARENA_SEARCH_PYTHON" /study/deploy/mage_search_probe.py --live --output "$MAGE_SEARCH_LIVE_RECEIPT" >"$prefix-search-probe.log" 2>&1
-CUDA_VISIBLE_DEVICES="${ACTOR_GPU_UUIDS:?}" "$actor" - <<'PY'
+        --gpu-memory-utilization 0.92 --max-model-len 40960
+}
+
+start_actor() {
+    export CUDA_VISIBLE_DEVICES="${ACTOR_GPU_UUIDS:?}"
+    "$actor" - <<'PY'
 import importlib.metadata as md,json,os,sys,torch
 from pathlib import Path
 assert sys.version_info[:2]==(3,12)
@@ -55,12 +50,33 @@ defaults=SamplingParams()
 actual={k:overrides.get(k,getattr(defaults,k)) for k in expect}
 assert actual==expect,actual
 PY
-CUDA_VISIBLE_DEVICES="$ACTOR_GPU_UUIDS" "$actor" -m vllm.entrypoints.cli.main serve /model --served-model-name Qwen/Qwen3.6-27B --host 127.0.0.1 --port "$MODEL_PORT" --dtype bfloat16 --tensor-parallel-size "$TP" --data-parallel-size 1 --gpu-memory-utilization 0.94 --max-model-len 131072 --reasoning-parser qwen3 --language-model-only --enable-prefix-caching --generation-config auto >"$prefix-vllm.log" 2>&1 &
+    exec "$actor" -m vllm.entrypoints.cli.main serve /model --served-model-name Qwen/Qwen3.6-27B --host 127.0.0.1 --port "$MODEL_PORT" --dtype bfloat16 --tensor-parallel-size "$TP" --data-parallel-size 1 --gpu-memory-utilization 0.94 --max-model-len 131072 --reasoning-parser qwen3 --language-model-only --enable-prefix-caching --generation-config auto
+}
+
+start_actor >"$prefix-vllm.log" 2>&1 &
 model_pid=$!
 children+=("$model_pid")
+if [[ "$MAGE_EMBEDDING_SOURCE" == managed ]]; then
+    start_embedding >"$prefix-embedding.log" 2>&1 &
+    embed_pid=$!
+    children+=("$embed_pid")
+fi
 "$MEMORYARENA_SHOP_SERVICE_PYTHON" /study/deploy/mage_webshop_server.py --port "$SHOP_PORT" >"$prefix-shopping.log" 2>&1 &
 shopping_pid=$!
 children+=("$shopping_pid")
+if [[ "$MAGE_EMBEDDING_SOURCE" == managed ]]; then
+    ready=false
+    for i in $(seq 1 600); do
+        for pid in "${children[@]}"; do
+            kill -0 "$pid" || { echo "Service $pid failed during startup" >&2; exit 1; }
+        done
+        if curl --noproxy '*' -fsS --max-time 4 "${VLLM_EMBEDDING_URL%/embeddings}/models" >/dev/null; then ready=true; break; fi
+        sleep 3
+    done
+    if ! "$ready"; then echo 'Embedding service startup deadline reached' >&2; exit 1; fi
+fi
+# The evaluator starts only after both service checks and the live hybrid query.
+timeout 10m "$MEMORYARENA_SEARCH_PYTHON" /study/deploy/mage_search_probe.py --live --output "$MAGE_SEARCH_LIVE_RECEIPT" >"$prefix-search-probe.log" 2>&1
 "$bp" - "${children[@]}" <<'PY'
 import json,sys,time,os,urllib.request
 from pathlib import Path
