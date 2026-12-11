@@ -1,8 +1,9 @@
-"""Wait for the native full585 collection and all four approved cards, then launch once."""
+"""Wait for the native full585 collection and the approved GPUs, then launch once."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,6 @@ import time
 from handoff_collection import digest, read, require, verify_collection
 
 
-CARDS = (0, 3, 4, 6)
 BUSY_EXIT = 75
 
 
@@ -73,25 +73,69 @@ def docker_rows():
     return [line.split("\t", 1) for line in rows.splitlines()]
 
 
-def gpu_cards():
+def gpu_cards(indices):
     from launch import select
-    return [g["uuid"] for g in select(CARDS)]
+    return [g["uuid"] for g in select(indices)]
 
 
-def launch_once(study, directory, expected):
+def launch_once(study, directory, config):
     # launch.py reuses the predecessor's shared UUID locks, then samples GPU
     # telemetry again and compares the physical UUID order before docker create.
-    env = dict(os.environ, MEMORYARENA_EXPECTED_GPU_UUIDS=",".join(expected))
-    cmd = [sys.executable, "-B", str(study / "deploy/launch.py"), "0,3", "--embedding-gpus", "4,6"]
+    env = dict(os.environ, MEMORYARENA_EXPECTED_GPU_UUIDS=",".join(config["gpu_uuids"]))
+    ids = list(map(str, config["indices"]))
+    cmd = [sys.executable, "-B", str(study / "deploy/launch.py"), ",".join(ids[:2]),
+           "--embedding-gpus", ",".join(ids[2:])]
     with (directory / "memoryarena-launch.log").open("ab") as log:
         return subprocess.call(cmd, cwd=str(study), stdin=subprocess.DEVNULL,
                                stdout=log, stderr=subprocess.STDOUT, env=env)
 
 
-def prior_memoryarena_launch(study):
-    return (any((study / "logs").glob("*-hardware.json"))
-            or any((study / "protocol").glob("service-mage-full-context-reference-*.json"))
-            or any((study / "runs").glob("*/protocol.json")))
+def prior_memoryarena_launch(study, config):
+    embedding_tp = len(config["indices"]) - 2
+    profile = f"mage-full-context-reference-v5-embedtp{embedding_tp}"
+    if ((study / "protocol" / f"service-{profile}.json").is_file()
+            or (study / "runs" / profile / "protocol.json").is_file()):
+        return True
+    for path in (study / "logs").glob("*-hardware.json"):
+        record = read(path)
+        if record.get("protocol_profile"):
+            if record["protocol_profile"] == profile:
+                return True
+        # The original embedtp2 launcher did not label hardware.json, but it
+        # already used this same result directory. Old single-card launches
+        # used an unsuffixed directory and are a different protocol profile.
+        elif embedding_tp == 2 and record.get("tp") == record.get("embedding_tp") == 2:
+            return True
+    return False
+
+
+def pin_config(directory, config, replace_waiting):
+    """Called with the exclusive watcher.lock after the old supervisor has exited."""
+    pinned = directory / "config.json"
+    if not pinned.is_file():
+        atomic(pinned, config)
+        return
+    previous = read(pinned)
+    if previous == config:
+        return
+    require(replace_waiting, "Previous handoff has a different frozen configuration")
+    for key in ("study", "predecessor", "prior_name", "plan_sha256", "lock_directory"):
+        require(previous[key] == config[key], f"Cannot migrate a different predecessor or study: {key}")
+    require(not any((directory / name).exists() for name in ("launch-intent.json", "completed.json")),
+            "Previous launch may have started; keep the existing intent and outputs")
+    old_state = read(directory / "status.json")
+    require(old_state["state"] in ("checking_predecessor", "waiting_for_appworld", "waiting_for_appworld_release",
+                                    "waiting_for_docker_telemetry", "verifying_appworld_raw_trajectories",
+                                    "waiting_for_all_four_idle", "waiting_for_idle_gpus"),
+            "Previous watcher did not stop in a pre-launch state")
+    study = Path(config["study"])
+    require(not any(prior_memoryarena_launch(study, candidate) for candidate in (previous, config)),
+            "Existing launch evidence for the previous or next output profile; manual reconciliation required")
+    identity = hashlib.sha256(json.dumps([previous, config], sort_keys=True).encode()).hexdigest()[:20]
+    archive = directory / f"migration-{identity}.json"
+    if not archive.exists():
+        atomic(archive, {"previous_config": previous, "previous_status": old_state, "next_config": config})
+    atomic(pinned, config)
 
 
 def wait(config, directory, *, interval=15, telemetry=docker_rows, cards=gpu_cards, launch=launch_once,
@@ -142,28 +186,28 @@ def wait(config, directory, *, interval=15, telemetry=docker_rows, cards=gpu_car
                             atomic(directory / "appworld-verified.json", verified)
                             stamps = current
                         try:
-                            uuids = cards()
+                            uuids = cards(config["indices"])
                         except (BlockingIOError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                            status(directory, "waiting_for_all_four_idle", reason=str(exc))
+                            status(directory, "waiting_for_idle_gpus", indices=config["indices"], reason=str(exc))
                         else:
                             require(list(uuids) == expected, "Physical GPU mapping changed since this handoff was armed")
-                            if prior_memoryarena_launch(study):
+                            if prior_memoryarena_launch(study, config):
                                 status(directory, "independent_launch_present")
                                 return 1
                             atomic(intent, {"config": config, "collection": verified})
                             status(directory, "memoryarena_launching")
                             locks.close()  # Leave the predecessor's files unlocked throughout the successor.
-                            code = launch(study, directory, expected)
+                            code = launch(study, directory, config)
                             if code == 0:
                                 atomic(receipt, {"config": config, "collection": verified, "launcher_exit": 0})
                                 status(directory, "completed")
                                 return 0
-                            if code != BUSY_EXIT or prior_memoryarena_launch(study):
+                            if code != BUSY_EXIT or prior_memoryarena_launch(study, config):
                                 status(directory, "launcher_stopped", exit_code=code)
                                 return 1
                             # 75 is reserved for confirmed pre-start GPU/lock contention.
                             os.replace(intent, directory / "last-prestart-contention.json")
-                            status(directory, "waiting_for_all_four_idle", reason="pre-start contention")
+                            status(directory, "waiting_for_idle_gpus", indices=config["indices"], reason="pre-start contention")
                         stage = None
                     else:
                         stage = "waiting_for_appworld_release"
@@ -178,7 +222,11 @@ def main(argv=None):
     p.add_argument("--plan-sha256", required=True)
     p.add_argument("--prior-id", required=True, help="full ID of the originally observed AppWorld container")
     p.add_argument("--prior-name", required=True, help="originally observed AppWorld container name")
-    p.add_argument("--gpu-uuids", required=True, help="ordered physical UUIDs of GPUs 0,3,4,6, separated by commas")
+    p.add_argument("--actor-gpus", required=True, help="two physical GPU indices in actor TP rank order")
+    p.add_argument("--embedding-gpus", required=True, help="one or two physical embedding GPU indices")
+    p.add_argument("--gpu-uuids", required=True, help="physical UUIDs in actor then embedding order, separated by commas")
+    p.add_argument("--replace-waiting-config", action="store_true",
+                   help="archive and replace a stopped, undispatched handoff of this exact AppWorld run")
     p.add_argument("--detach", action="store_true", help="start the persistent CPU watcher and return")
     a = p.parse_args(argv)
     study = Path(os.environ["STUDY_ROOT"]).resolve(strict=True)
@@ -192,13 +240,17 @@ def main(argv=None):
     require(re.fullmatch("[0-9a-f]{64}", a.prior_id) and re.fullmatch("[0-9a-f]{64}", a.plan_sha256)
             and digest(root / "plan.json") == a.plan_sha256, "Predecessor identity or frozen plan mismatch")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", a.prior_name), "Invalid AppWorld container name")
+    require(re.fullmatch(r"[0-9]+,[0-9]+", a.actor_gpus) and re.fullmatch(r"[0-9]+(?:,[0-9]+)?", a.embedding_gpus),
+            "Expected two actor GPU indices and one or two embedding GPU indices")
+    indices = [int(value) for value in (a.actor_gpus + "," + a.embedding_gpus).split(",")]
+    require(len(indices) == len(set(indices)), "Every actor and embedding GPU index must be distinct")
     expected = a.gpu_uuids.split(",")
-    require(len(expected) == len(set(expected)) == 4 and all(
+    require(len(expected) == len(set(expected)) == len(indices) and all(
         re.fullmatch(r"GPU-[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", uid) for uid in expected),
-        "Expected four distinct physical GPU UUIDs in 0,3,4,6 order")
+        "Expected a distinct physical GPU UUID for each index in actor then embedding order")
     config = dict(predecessor=str(root), study=str(study), plan_sha256=a.plan_sha256,
                   prior_id=a.prior_id, prior_name=a.prior_name,
-                  indices=list(CARDS), gpu_uuids=expected, lock_directory=str(locks))
+                  indices=indices, gpu_uuids=expected, lock_directory=str(locks))
     os.umask(0o077)
     directory = study / "logs/appworld-full585-handoff"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -228,12 +280,8 @@ def main(argv=None):
         print(f"Matching watcher already owns {directory}", flush=True)
         return 0
     with guard:
+        pin_config(directory, config, a.replace_waiting_config)
         try:
-            pinned = directory / "config.json"
-            if pinned.exists():
-                require(read(pinned) == config, "Previous handoff targeted a different configuration")
-            else:
-                atomic(pinned, config)
             status(directory, "checking_predecessor")
             return wait(config, directory)
         except Exception as exc:

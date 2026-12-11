@@ -15,29 +15,33 @@
 
 ## 在 Docker 中准备和启动
 
-本次四卡配置在同一台 Linux 服务器内运行：两张卡承载 Qwen3.6-27B actor 和裁判（TP=2），另两张卡共同承载 Qwen3-Embedding-8B（TP=2），Search 通过本机回环端口调用它。Docker 的准备阶段只用 CPU，复用已校验的固定权重和索引。
+本次在同一台服务器使用三张 GPU。3、4 号卡运行 Qwen3.6-27B actor 和裁判（TP=2），6 号卡运行 Qwen3-Embedding-8B（TP=1）。Search 通过本机回环端口调用 embedding 服务。Docker 准备阶段只用 CPU，使用已校验的固定权重和索引。
 
 ```bash
 export STUDY_ROOT="$PWD/.study-v3"
 export MODEL_DIR="/absolute/path/to/Qwen3.6-27B-6a9e13b"
 hf download Qwen/Qwen3.6-27B --revision 6a9e13bd6fc8f0983b9b99948120bc37f49c13e9 --local-dir "$MODEL_DIR"
 bash deploy/prepare.sh
-python3 "$STUDY_ROOT/deploy/launch.py" 0,3 --embedding-gpus 4,6
+python3 "$STUDY_ROOT/deploy/launch.py" 3,4 --embedding-gpus 6
 ```
 
-上例是四张卡已释放时的直接启动入口。前序作业仍在运行时使用服务器交接程序。两者均应指定组内共用的 `GPU_LOCK_DIR`。四卡启动器按物理 UUID 复核占用和加锁，检索服务在本机生成查询向量，Lucene 和 FAISS 在 CPU 上检索。
+上例是这三张卡已释放时的直接启动入口。前序作业仍在运行时使用服务器交接程序。两者均应指定组内共用的 `GPU_LOCK_DIR`。启动器按物理 UUID 复核占用和加锁，检索服务在本机生成查询向量，Lucene 和 FAISS 在 CPU 上检索。
 
-等待 AppWorld full585 结束时，`deploy/handoff_appworld.py --detach` 在服务器后台运行。它核对前序作业的计划和容器身份、585 题的评分与原始轨迹、作业释放状态与四张卡的 UUID。当前阶段写入 `$STUDY_ROOT/logs/appworld-full585-handoff/status.json`。完成交接后的输出写入下方的独立目录。[交接程序](deploy/handoff_appworld.py)
+等待 AppWorld full585 结束时，交接程序同时接收 `--actor-gpus 3,4 --embedding-gpus 6`、前序作业身份和三张卡的物理 UUID，使用 `--detach` 在服务器后台运行。它核对前序作业的计划和容器身份、585 题的评分与原始轨迹、作业释放状态与三张卡的 UUID。当前阶段写入 `$STUDY_ROOT/logs/appworld-full585-handoff/status.json`。完成交接后的输出写入下方的独立目录。[交接程序](deploy/handoff_appworld.py)
+
+从已有等待队列切换卡号时，先核实旧等待进程已退出且没有启动记录，再使用 `--replace-waiting-config`。交接器在自己的锁内保存旧配置和状态，再登记新的三卡配置。
 
 准备脚本按分段下载大文件，断点恢复时复用已下载片段。8B embedding 权重可从固定的 ModelScope 镜像获取，合并后仍按 Hugging Face 固定快照的 SHA-256 校验。Search 使用 MAGE 任务包中的短答案评分。Search 的 Pyserini 使用完整 OpenJDK 21 和 `jdk.incubator.vector` 模块。[权重文件清单](deploy/assets/mage-embedding.json) · [OpenJDK 文件清单](deploy/assets/mage-jdk.json)
 
 ## 结果文件
 
-本次同机四卡配置的结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v5-embedtp2/`。每条链的 `submissions.json` 保存模型提交，`result.json` 保存判定及来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存请求、响应、动作和观察。每个域的 `mage-metrics/results.csv` 和 `task_<id>_token_usage.json` 可交给 MAGE 原版 `benchmark/parse_results.py`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。正式结果只使用发布的分域评分规则。
+本次同机三卡配置的结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v5-embedtp1/`。每条链的 `submissions.json` 保存模型提交，`result.json` 保存判定及来源，`attempt-*/trace.jsonl.gz` 和 `step-evidence.jsonl.gz` 保存请求、响应、动作和观察。每个域的 `mage-metrics/results.csv` 和 `task_<id>_token_usage.json` 可交给 MAGE 原版 `benchmark/parse_results.py`。正式汇总在 `formal/result-metrics.json` 与 `formal/result-summary.json`。正式结果只使用发布的分域评分规则。
 
 每次正式生成固定请求 65,536 个输出 token。模型动作解析失败或参数格式错误消耗当前一步，原始响应和环境反馈随该次尝试保存。自动重试仅限有明确证据的临时服务故障；超窗拒绝或原因未明的异常会记录到 `attempt-status.json`，在汇总中反映覆盖缺失。WebShop 另写 `formal/shopping/webshop-exposure.json`，统计真实请求中同一子题和后续子题看到购买对错的情况。[实验设置与标记口径](docs/experiment-settings.md)
 
 ## 历史版本
+
+- 先前四卡配置使用 actor TP=2、embedding TP=2，独立结果目录为 `mage-full-context-reference-v5-embedtp2`。[四卡版源码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/a4cbf93da645b81fa4a0285836a7c31ded102658)
 
 - `mage-full-context-reference-v4` 按子题呈现 Math／Physics 背景并清理了 Search 的外部笔记指示。该版会对链级异常重新排队。[v4 源码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/bc097f4af62471d8d65f3df8260c6e9dbc2a6af1)
 - `mage-full-context-reference-v3` 的 Math／Physics 会在当前子题重列累计背景，Search 的固定提示会要求记笔记。对应结果目录为 `$STUDY_ROOT/runs/mage-full-context-reference-v3/`。[v3 源码](https://github.com/Blisslove186/memoryarena-qwen36-fullcontext/tree/9321ebd45c2301ea82e6585a50bedc9745792b44)

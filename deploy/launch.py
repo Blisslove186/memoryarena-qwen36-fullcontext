@@ -63,15 +63,15 @@ def arguments(argv=None):
     p.add_argument('indices',type=indices,help='comma-separated physical actor GPU IDs, e.g. 0,3')
     p.add_argument('--reference-tp4',action='store_true')
     source=p.add_mutually_exclusive_group(required=True)
-    source.add_argument('--embedding-gpu', type=int, help='one additional explicitly approved idle GPU')
-    source.add_argument('--embedding-gpus', type=indices, help='two additional explicitly approved GPUs for one TP2 embedding service, e.g. 4,6')
+    source.add_argument('--embedding-gpu', type=int, help='one explicitly approved GPU using the legacy result directory')
+    source.add_argument('--embedding-gpus', type=indices, help='one or two additional GPUs for one local embedding service, with separate TP1/TP2 outputs')
     source.add_argument('--embedding-url', type=embedding_url, help='an existing authorized loopback service')
     a=p.parse_args(argv)
     a.tp = 4 if a.reference_tp4 else 2
     if len(a.indices) != a.tp:
         p.error('actor card count must match TP')
-    if a.embedding_gpus is not None and (len(a.embedding_gpus) != 2 or a.reference_tp4):
-        p.error('--embedding-gpus requires two actor and two embedding cards')
+    if a.embedding_gpus is not None and (len(a.embedding_gpus) not in (1, 2) or a.reference_tp4):
+        p.error('--embedding-gpus requires two actor cards and one or two embedding cards')
     if a.embedding_gpu is not None:
         a.embedding_gpus = [a.embedding_gpu]
     a.embedding_gpus = a.embedding_gpus or []
@@ -95,7 +95,8 @@ def main():
     run_lock = (root / '.study.lock').open('a')
     try:
         lock_now(run_lock)
-        prepared_launch(root, model, lock_root, a.indices, a.tp, a.reference_tp4, a.embedding_gpus, a.embedding_url)
+        prepared_launch(root, model, lock_root, a.indices, a.tp, a.reference_tp4, a.embedding_gpus, a.embedding_url,
+                        legacy_single_gpu=a.embedding_gpu is not None)
     finally:
         run_lock.close()
 
@@ -105,7 +106,7 @@ def require_same_devices(selected, expected):
         raise RuntimeError('Physical GPU UUIDs differ from the approved mapping; check the handoff')
 
 
-def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpus, provided_url):
+def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gpus, provided_url, *, legacy_single_gpu=False):
     for key in ('protocol/manifest.json','envs/actor/.verified','protocol/cpu-ready.json'):
         if not (root/key).is_file():raise RuntimeError(f'missing preparation receipt {key}')
     for source in ('launch.py', 'inventory.py', 'check_weights.py', 'model-files.json'):
@@ -115,6 +116,11 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
     readiness=json.loads((root/'protocol/cpu-ready.json').read_text())
     if readiness.get('protocol') != 'mage-full-context-reference-v5' or not (root/'.public-study-mage-full-context-v3').is_file():
         raise RuntimeError('Missing v3 five-domain CPU verification; prepare a fresh study directory')
+    if len(embedding_gpus) == 1 and not legacy_single_gpu:
+        qualified = readiness.get('local_embedding_tp1', {})
+        if (qualified.get('tensor_parallel_size') != 1 or qualified.get('runner') != 'pooling'
+                or 'logs/embedding-config-tp1-probe.json' not in readiness['files']):
+            raise RuntimeError('Missing the single-GPU embedding CPU verification for the three-card profile')
     for rel, digest in readiness['files'].items():
         with (root / rel).open('rb') as source:
             h = hashlib.sha256()
@@ -157,14 +163,18 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
         model_port, shop_port = next_port(), next_port()
         embed_port = None if provided_url else next_port()
         embed_url = provided_url or f"http://127.0.0.1:{embed_port}/v1/embeddings"
-        ref='-embedtp2' if len(embedding_gpus) == 2 else ('-tp4' if reference_tp4 else '')
+        managed_profile = bool(embedding_gpus) and not legacy_single_gpu
+        ref = f'-embedtp{len(embedding_gpus)}' if managed_profile else ('-tp4' if reference_tp4 else '')
+        profile = 'mage-full-context-reference-v5' + ref
+        output = '/study/runs/' + profile
         hardware = dict(image=image, actor_cards=cards[:tp], tp=tp, model_port=model_port, shop_port=shop_port,
-                        embedding_cards=cards[tp:], embedding_url=embed_url, embedding_tp=len(embedding_gpus) or None)
+                        embedding_cards=cards[tp:], embedding_url=embed_url, embedding_tp=len(embedding_gpus) or None,
+                        protocol_profile=profile, output=output)
         name=f'memoryarena-mage-v3-{os.getuid()}'+ref
         cmd=['create','--name',name,'--network','host','--shm-size','16g','--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL','--security-opt','no-new-privileges','--gpus','"device='+','.join(uuids)+'"','-v',f'{root}:/study','-v',f'{root}/repos/MemoryArena:/workspace/MemoryArena:ro','-v',f'{root}/repos/MAGE:/workspace/MAGE:ro','-v',f'{model}:/model:ro','--workdir','/workspace/MAGE']
         env = dict(TP=tp, MODEL_PORT=model_port, SHOP_PORT=shop_port, LAUNCH_ID=now,
-                   EXPERIMENT_OUTPUT='/study/runs/mage-full-context-reference-v5'+ref,
-                   MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-mage-full-context-reference-v5'+ref+'.json',
+                   EXPERIMENT_OUTPUT=output,
+                   MEMORYARENA_SERVICE_RECEIPT='/study/protocol/service-'+profile+'.json',
                    MAGE_SEARCH_LIVE_RECEIPT='/study/protocol/mage-search-live'+ref+'.json',
                    MAGE_CODE_SOCKET='/study/'+str(broker_socket.relative_to(root)),
                    ACTOR_GPU_UUIDS=','.join(uuids[:tp]), VLLM_EMBEDDING_URL=embed_url,
@@ -172,6 +182,8 @@ def prepared_launch(root, model, lock_root, ids, tp, reference_tp4, embedding_gp
                    NVIDIA_VISIBLE_DEVICES=','.join(uuids), USER='runner', LOGNAME='runner')
         if embedding_gpus:
             env.update(EMBED_GPU_UUIDS=','.join(uuids[tp:]), EMBED_TP=len(embedding_gpus), EMBED_PORT=embed_port)
+        if managed_profile:
+            env['MAGE_MANAGED_EMBED_PROFILE'] = profile
         for k,v in env.items():cmd+=['-e',f'{k}={v}']
         label=f'org.memoryarena.fullcontext.launch={now}'
         commands = cmd + ['--label', label, '--entrypoint', 'bash', image, '/study/deploy/run-inside.sh']

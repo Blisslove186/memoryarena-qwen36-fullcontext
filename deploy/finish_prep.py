@@ -24,7 +24,7 @@ INPUTS = [
     'deploy/search-python.sh', 'deploy/travel_probe.py', 'deploy/worker-env.sh', 'deploy/prepare-inside.sh',
     'deploy/assets.py', 'deploy/prepare.sh', 'deploy/worker-python.sh',
     'deploy/assets/mage-jdk.json', 'logs/mage-jdk21-modules.txt',
-    'deploy/check_embedding_config.py', 'logs/embedding-config-probe.json',
+    'deploy/check_embedding_config.py', 'logs/embedding-config-probe.json', 'logs/embedding-config-tp1-probe.json',
     'deploy/handoff_appworld.py', 'deploy/handoff_collection.py',
     'envs/mage-jdk21/bin/java', 'envs/mage-jdk21/lib/modules',
     'envs/mage-jdk21/lib/server/libjvm.so', 'envs/mage-jdk21/release',
@@ -127,6 +127,9 @@ def main():
     verified(embedding['revision'] == spec['revision'] and embedding['tensor_parallel_size'] == 2
              and embedding['runner'] == 'pooling' and embedding['gpu_engine_started'] is False,
              'missing local embedding CPU verification')
+    embedding_tp1 = record('logs/embedding-config-tp1-probe.json')
+    verified(embedding_tp1 == dict(embedding, tensor_parallel_size=1, attention_heads_per_rank=32,
+                                   kv_heads_per_rank=8), 'invalid single-GPU embedding CPU verification')
     files = {path: file_digest(BASE / path) for path in checks}
     for item in spec['items']:
         rel = 'assets/mage-embedding/' + item['member']
@@ -141,6 +144,7 @@ def main():
         'protocol': 'mage-full-context-reference-v5',
         'files': files,
         'local_embedding_tp2': embedding,
+        'local_embedding_tp1': embedding_tp1,
         'shopping_protocol': 'mage-webshop-full-context-v2',
         'model_shards': shards,
         'shopping_worker_python': shop_worker,

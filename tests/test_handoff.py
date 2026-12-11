@@ -44,7 +44,8 @@ class HandoffTests(unittest.TestCase):
         self.logs.mkdir()
         self.study.mkdir()
         self.cfg = dict(predecessor=str(self.a), study=str(self.study), plan_sha256=put(self.a / "plan.json", {})["sha256"],
-                        prior_id="0" * 64, prior_name="fixture", gpu_uuids=list("abcd"))
+                        prior_id="0" * 64, prior_name="fixture", gpu_uuids=list("abcd"), indices=[0, 3, 4, 6],
+                        lock_directory=str(base / "locks"))
         self.collect = Mock(return_value={"total": 585})
         self.launch = Mock(return_value=0)
         self.ready = dict(state="complete", result=str(self.a / "results.json"))
@@ -58,7 +59,7 @@ class HandoffTests(unittest.TestCase):
             (self.a / name).touch()
 
     def wait(self, **kwargs):
-        defaults = dict(interval=0, telemetry=lambda: [], cards=lambda: list("abcd"),
+        defaults = dict(interval=0, telemetry=lambda: [], cards=lambda ids: list(self.cfg["gpu_uuids"]),
                         launch=self.launch, collect=self.collect, pause=Mock(side_effect=AssertionError("extra poll")))
         if os.name != "posix":
             locks = patch.object(handoff, "lockfile", lambda *args, **kw: nullcontext())
@@ -86,7 +87,7 @@ class HandoffTests(unittest.TestCase):
         self.collect.assert_not_called()
         put(self.a / "queue-status.json", self.ready)
         with self.assertRaisesRegex(ValueError, "GPU mapping"):
-            self.wait(cards=lambda: list("dbca"))
+            self.wait(cards=lambda ids: list("dbca"))
         self.launch.assert_not_called()
         put(self.logs / "launch-intent.json", {})
         self.assertEqual(self.wait(), 1)
@@ -98,9 +99,65 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.wait(), 1)
         self.assertEqual(self.launch.call_count, 1)
         (self.logs / "launch-intent.json").unlink()
-        put(self.study / "logs/another-hardware.json", {})
+        put(self.study / "logs/another-hardware.json", {"embedding_tp": 2, "tp": 2})
         self.assertEqual(self.wait(), 1)
         self.assertEqual(self.launch.call_count, 1)
+
+    def test_three_card_handoff_uses_same_frozen_indices_for_probe_and_command(self):
+        previous = self.cfg
+        self.cfg = {**previous, "prior_id": "1" * 64, "indices": [3, 4, 6], "gpu_uuids": list("bcd")}
+        # Historical receipts for the old four-card/unsuffixed TP1 outputs
+        # must not masquerade as a new attempt against the embedtp1 output.
+        put(self.study / "logs/2020-hardware.json", {"embedding_tp": 2, "tp": 2})
+        put(self.study / "protocol/service-mage-full-context-reference-v5.json", {})
+        probe = Mock(return_value=list("bcd"))
+        with patch.object(handoff.subprocess, "call", return_value=0) as child:
+            self.assertEqual(self.wait(cards=probe, launch=handoff.launch_once), 0)
+        probe.assert_called_once_with([3, 4, 6])
+        command = child.call_args[0][0]
+        self.assertEqual(command[-3:], ["3,4", "--embedding-gpus", "6"])
+        self.assertEqual(child.call_args[1]["env"]["MEMORYARENA_EXPECTED_GPU_UUIDS"], "b,c,d")
+        self.assertEqual(checks.read(self.logs / "completed.json")["config"], self.cfg)
+
+    def test_migrate_only_an_undispatched_waiter_of_the_same_study(self):
+        old = self.cfg
+        new = {**old, "prior_id": "1" * 64, "indices": [3, 4, 6], "gpu_uuids": list("bcd")}
+        put(self.logs / "config.json", old)
+        put(self.logs / "status.json", {"state": "waiting_for_appworld"})
+        with self.assertRaisesRegex(ValueError, "different frozen configuration"):
+            handoff.pin_config(self.logs, new, False)
+        with self.assertRaisesRegex(ValueError, "different predecessor"):
+            handoff.pin_config(self.logs, {**new, "plan_sha256": "0" * 64}, True)
+        put(self.logs / "launch-intent.json", {})
+        with self.assertRaisesRegex(ValueError, "Previous launch"):
+            handoff.pin_config(self.logs, new, True)
+        (self.logs / "launch-intent.json").unlink()
+        path = self.study / "logs/2025-hardware.json"
+        put(path, {"protocol_profile": "mage-full-context-reference-v5-embedtp2"})
+        with self.assertRaisesRegex(ValueError, "Existing launch evidence"):
+            handoff.pin_config(self.logs, new, True)
+        put(path, {"tp": 4, "embedding_tp": 1})
+        handoff.pin_config(self.logs, new, True)
+        handoff.pin_config(self.logs, new, True)
+        self.assertEqual(checks.read(self.logs / "config.json"), new)
+        saved = list(self.logs.glob("migration-*.json"))
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(checks.read(saved[0])["previous_config"], old)
+        self.assertEqual(checks.read(saved[0])["previous_status"]["state"], "waiting_for_appworld")
+
+    def test_three_card_profile_with_independent_start_cannot_repeat(self):
+        self.cfg.update(indices=[3, 4, 6], gpu_uuids=list("bcd"))
+        target = "mage-full-context-reference-v5-embedtp1"
+        for path, content in (
+            ("logs/2025-hardware.json", {"protocol_profile": target}),
+            (f"protocol/service-{target}.json", {}),
+            (f"runs/{target}/protocol.json", {}),
+        ):
+            with self.subTest(path=path):
+                put(self.study / path, content)
+                self.assertEqual(self.wait(), 1)
+                self.launch.assert_not_called()
+                (self.study / path).unlink()
 
     @unittest.skipUnless(os.name == "posix", "requires Linux flock")
     def test_real_predecessor_flocks_and_release_before_successor(self):

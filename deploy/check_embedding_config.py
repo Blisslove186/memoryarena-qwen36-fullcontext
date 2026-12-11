@@ -1,4 +1,4 @@
-"""Qualify the local two-GPU embedding configuration without acquiring a GPU."""
+"""Check the fixed local embedding model and its TP1/TP2 layouts on CPU."""
 
 import json
 from pathlib import Path
@@ -40,15 +40,17 @@ def main():
         raise ValueError("Embedding tokenizer returned no tokens")
     receipt = {
         "revision": spec["revision"], "runner": cfg.runner_type, "dtype": "bfloat16",
-        "tensor_parallel_size": 2, "attention_heads_per_rank": hf.num_attention_heads // 2,
-        "kv_heads_per_rank": hf.num_key_value_heads // 2, "dimensions": hf.hidden_size,
+        "dimensions": hf.hidden_size,
         "max_model_len": cfg.max_model_len, "pooling": "last-token", "normalize": True,
         "shards": sorted(shards), "tensors": len(index), "nccl_available": True, "gpu_engine_started": False,
     }
-    target = root / "logs/embedding-config-probe.json"
-    pending = target.with_suffix(".pending")
-    pending.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf8")
-    pending.replace(target)
+    for tp, name in ((1, "embedding-config-tp1-probe.json"), (2, "embedding-config-probe.json")):
+        layout = dict(receipt, tensor_parallel_size=tp, attention_heads_per_rank=hf.num_attention_heads // tp,
+                      kv_heads_per_rank=hf.num_key_value_heads // tp)
+        target = root / "logs" / name
+        pending = target.with_suffix(".pending")
+        pending.write_text(json.dumps(layout, indent=2) + "\n", encoding="utf8")
+        pending.replace(target)
 
 
 if __name__ == "__main__":

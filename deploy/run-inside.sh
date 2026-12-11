@@ -87,9 +87,9 @@ receipt['shopping_worker_python']=os.environ['MEMORYARENA_SHOP_PYTHON']
 import hashlib
 receipt['cpu_readiness_sha256']=hashlib.sha256(Path('/study/protocol/cpu-ready.json').read_bytes()).hexdigest()
 receipt['protocol']='mage-full-context-reference-v5'
-if os.environ.get('EMBED_TP') == '2':
+if os.environ.get('MAGE_MANAGED_EMBED_PROFILE'):
     receipt['embedding'] = {'model': 'Qwen/Qwen3-Embedding-8B', 'revision': '1d8ad4ca9b3dd8059ad90a75d4983776a23d44af',
-                            'tensor_parallel_size': 2, 'data_parallel_size': 1, 'runner': 'pooling',
+                            'tensor_parallel_size': int(os.environ['EMBED_TP']), 'data_parallel_size': 1, 'runner': 'pooling',
                             'max_model_len': 40960, 'gpu_memory_utilization': 0.92, 'bind_host': '127.0.0.1'}
 receipt['search_live_sha256']=hashlib.sha256(Path(os.environ['MAGE_SEARCH_LIVE_RECEIPT']).read_bytes()).hexdigest()
 receipt['code_executor']='per-call offline Docker CPU container'
